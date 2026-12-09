@@ -477,6 +477,10 @@ files.
   than its UNIQUE constraint. PostgreSQL mode does not make them.
 - Only PostgreSQL mode can test `ALTER TABLE ... ADD FOREIGN KEY`. It must
   fail when an orphan exists.
+- In PostgreSQL mode, the setup starts with `RESET ROLE`. 350 of the
+  5,487 PostgreSQL seeds run `SET ROLE` with a role that cannot create
+  tables in `public`. Without `RESET ROLE`, FKEY cannot make its tables
+  after such a statement, and each pair gives Error.
 
 ### SQLite through the turso differential fuzzer
 
@@ -689,6 +693,9 @@ The code differs from the first design (commit 3866a6b) in these points:
   before its forms, and FKEY then made the table `fk53p`. The UPDATE of
   `fk53p` failed with `foreign key mismatch - "v0" referencing "fk53p"`,
   and the UPDATE of the shadow parent did not fail.
+- In PostgreSQL mode, the setup starts with `RESET ROLE` (see "Rules that
+  differ"). In part 2 of the campaign of 2026-12-09, 44% of the queue of
+  one instance had `SET ROLE`, and these test cases gave only Error.
 
 ## Open decisions
 

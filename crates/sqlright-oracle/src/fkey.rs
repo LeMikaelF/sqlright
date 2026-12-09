@@ -257,6 +257,10 @@ struct Scenario {
     /// An index on the child key: turso then finds the child rows with an
     /// index search, else with a table scan.
     index: bool,
+    /// PostgreSQL mode: the setup starts with `RESET ROLE`. A test case
+    /// that runs `SET ROLE` with a role that cannot create tables in
+    /// `public` gives no compared pair without it.
+    reset_role: bool,
     test: Test,
 }
 
@@ -586,6 +590,7 @@ impl Generator<'_> {
             on_update: self.action(actions_work),
             explicit_no_action: self.rng.chance(1, 2),
             index: self.rng.chance(1, 2),
+            reset_role: self.dialect == Dialect::Postgres,
             test: Test::DeleteParent,
         };
         (scenario.rows, scenario.fresh) = self.extra_rows(&scenario.keys);
@@ -1068,10 +1073,12 @@ impl Scenario {
     /// fewer rows in the real pair than in the shadow pair. The `setup`
     /// row shows the difference.
     fn setup(&self) -> String {
-        let mut statements = vec![
-            self.create_parent(Side::Real),
-            self.create_child(Side::Real),
-        ];
+        let mut statements = Vec::new();
+        if self.reset_role {
+            statements.push("RESET ROLE".to_string());
+        }
+        statements.push(self.create_parent(Side::Real));
+        statements.push(self.create_child(Side::Real));
         if self.index {
             statements.push(format!(
                 "CREATE INDEX {}i ON {} ({})",
@@ -1863,7 +1870,11 @@ mod tests {
                     continue;
                 };
                 // The printer writes type names in uppercase.
-                let parent = setup.split(';').next().unwrap().to_lowercase();
+                let parent = setup
+                    .split(';')
+                    .find(|s| s.trim_start().starts_with("CREATE TABLE"))
+                    .unwrap()
+                    .to_lowercase();
                 seen += 1;
                 if dialect == Dialect::Postgres {
                     assert!(!parent.contains("serial"), "{parent}");
@@ -1880,6 +1891,25 @@ mod tests {
             }
         }
         assert!(seen > 10, "{seen}");
+    }
+
+    #[test]
+    fn only_postgres_mode_resets_the_role() {
+        for seed in 1..20 {
+            for dialect in [Dialect::Postgres, Dialect::Sqlite] {
+                let texts = forms(
+                    "SELECT c3 FROM v0 AS a0 WHERE a0.c1 > 1 OR c4 = 2;",
+                    seed,
+                    dialect,
+                );
+                let Some(setup) = texts.first() else {
+                    continue;
+                };
+                // The printer writes `role` in lowercase.
+                let reset = setup.to_lowercase().starts_with("reset role;");
+                assert_eq!(reset, dialect == Dialect::Postgres, "{setup}");
+            }
+        }
     }
 
     #[test]
@@ -1949,6 +1979,7 @@ mod tests {
             on_update: FkAction::Cascade,
             explicit_no_action: false,
             index: false,
+            reset_role: false,
             test: Test::DeleteParent,
         }
     }
