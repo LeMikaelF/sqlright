@@ -31,66 +31,24 @@
 //! ORDER BY or LIMIT keeps those in a derived table, and the JSON array
 //! collects its rows. The two forms must return the same rows, in any order.
 
-use sqlright_ir::{IrId, IrTree, IrType};
-use sqlright_mutator::fix::FixContext;
+use sqlright_ir::{IrId, IrTree};
 use sqlright_mutator::ir_wrapper;
 use sqlright_mutator::oracle::{AllCompRes, OraCompRes, Oracle};
 use sqlright_mutator::rng::Rng;
 use sqlright_mutator::Mutator;
 use sqlright_pg_parser::parse_query;
 
+use crate::schema::{group_of, tables_of, Group, Table};
 use crate::shape::{
-    compare_row_sets, has_aggregate_call, has_clause, has_distinct, has_window_function,
-    single_table, where_expr,
+    compare_row_sets, is_plain_select_on_one_table, single_table, where_expr, ONE_TABLE_TEMPLATES,
 };
 
 pub struct Lateral;
-
-const TEMPLATES: &[&str] = &[
-    "SELECT x FROM x WHERE x = 0;",
-    "SELECT x FROM x WHERE x > 0 AND x < 10;",
-    "SELECT x FROM x WHERE x IS NOT NULL;",
-    "SELECT x FROM x AS a WHERE a.x <> 0 OR a.x IS NULL;",
-    "SELECT x FROM x WHERE x IN (0, 1, 2);",
-    "SELECT x FROM x WHERE x LIKE 'x';",
-    "SELECT x FROM x WHERE x = (SELECT MAX(x) FROM x);",
-];
 
 const OUTER_ALIAS: &str = "o";
 const ROWS_ALIAS: &str = "q";
 const MAX_SELECTED_COLUMNS: usize = 3;
 const MAX_LIMIT: u64 = 3;
-
-/// The values of two columns of the same group compare without a
-/// conversion that depends on the form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Number,
-    Text,
-    Bool,
-    Date,
-    Timestamp,
-    Time,
-    Other,
-}
-
-#[derive(Debug, Clone)]
-struct Column {
-    name: String,
-    /// The type name without its parameters, for the column definition
-    /// list of `json_to_recordset`.
-    declared_type: String,
-    group: Group,
-    /// False when the JSON form cannot return the exact values of the
-    /// column (`NUMERIC` loses its scale, `UUID` cannot go into JSON).
-    selectable: bool,
-}
-
-#[derive(Debug, Clone)]
-struct Table {
-    name: String,
-    columns: Vec<Column>,
-}
 
 /// A column that a subquery can read: a column of the outer table, or a
 /// column that an earlier join returns.
@@ -164,102 +122,6 @@ const COMPARISON_OPERATORS: &[&str] = &[
     "IS NOT DISTINCT FROM",
     "IS DISTINCT FROM",
 ];
-
-fn group_of(type_name: &str) -> Group {
-    match type_name {
-        "int" | "integer" | "int2" | "int4" | "int8" | "smallint" | "bigint" | "tinyint"
-        | "mediumint" | "serial" | "bigserial" | "smallserial" | "numeric" | "decimal" | "real"
-        | "float" | "float4" | "float8" | "double" | "double precision" => Group::Number,
-        "text" | "varchar" | "character varying" | "char" | "character" | "bpchar" | "nchar"
-        | "nvarchar" | "name" | "citext" | "clob" => Group::Text,
-        "boolean" | "bool" => Group::Bool,
-        "date" => Group::Date,
-        "timestamp"
-        | "timestamp without time zone"
-        | "timestamptz"
-        | "timestamp with time zone" => Group::Timestamp,
-        "time" | "time without time zone" | "timetz" | "time with time zone" => Group::Time,
-        _ => Group::Other,
-    }
-}
-
-/// True when a value of the type comes back unchanged from JSON (tested
-/// on tursopg: `NUMERIC` loses its scale, `CHAR` has a modifier always,
-/// `UUID` and `JSONB` cannot go into JSON).
-fn survives_json(type_name: &str) -> bool {
-    matches!(
-        type_name,
-        "int"
-            | "integer"
-            | "int2"
-            | "int4"
-            | "int8"
-            | "smallint"
-            | "bigint"
-            | "real"
-            | "float4"
-            | "float8"
-            | "double precision"
-            | "text"
-            | "varchar"
-            | "character varying"
-            | "boolean"
-            | "bool"
-            | "date"
-            | "timestamp"
-            | "timestamp without time zone"
-            | "time"
-            | "time without time zone"
-    )
-}
-
-/// The type name without parameters, in lowercase with single spaces:
-/// `NUMERIC(10, 2)` gives `numeric`.
-fn base_type_name(typename: &str) -> String {
-    let no_params = match typename.find('(') {
-        Some(pos) => &typename[..pos],
-        None => typename,
-    };
-    no_params
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
-
-fn column_of(name: &str, typename: &str) -> Column {
-    let declared_type = base_type_name(typename);
-    Column {
-        name: name.to_string(),
-        group: group_of(&declared_type),
-        selectable: survives_json(&declared_type),
-        declared_type,
-    }
-}
-
-/// The tables of the test case whose columns have a known type.
-fn tables_of(ctx: &FixContext) -> Vec<Table> {
-    let mut tables = Vec::new();
-    for name in &ctx.v_table_names {
-        if ctx.v_table_without_column_types.contains(name) {
-            continue;
-        }
-        let Some(cols) = ctx.m_tables.get(name) else {
-            continue;
-        };
-        let columns: Vec<Column> = cols
-            .iter()
-            .filter_map(|c| ctx.m_column2typename.get(c).map(|ty| column_of(c, ty)))
-            .collect();
-        if !columns.is_empty() {
-            tables.push(Table {
-                name: name.clone(),
-                columns,
-            });
-        }
-    }
-    tables
-}
 
 fn column_name(position: usize) -> String {
     format!("j{position}")
@@ -702,32 +564,6 @@ fn json_table(join: &Join) -> String {
 }
 
 impl Lateral {
-    /// `SELECT ... FROM <one table> WHERE p` without aggregates, grouping,
-    /// DISTINCT, LIMIT, window functions or set operators: its predicate
-    /// becomes the filter of a LATERAL subquery.
-    fn is_plain_select_on_one_table(t: &IrTree, stmt: IrId) -> bool {
-        if t.ty(stmt) != IrType::SelectStmt {
-            return false;
-        }
-        if !ir_wrapper::check_node_num(t, stmt, 200) {
-            return false;
-        }
-        if ir_wrapper::is_exist_limit_clause(t, stmt)
-            || ir_wrapper::is_exist_set_operator(t, stmt)
-            || has_clause(t, stmt, IrType::GroupClause)
-            || has_clause(t, stmt, IrType::HavingClause)
-            || has_clause(t, stmt, IrType::IntoClause)
-            || has_clause(t, stmt, IrType::ForLockingClause)
-            || has_clause(t, stmt, IrType::WithClause)
-            || has_distinct(t, stmt)
-            || has_window_function(t, stmt)
-            || has_aggregate_call(t, stmt)
-        {
-            return false;
-        }
-        single_table(t, stmt).is_some() && where_expr(t, stmt).is_some()
-    }
-
     /// The two forms as text: the LATERAL query and its JSON form.
     fn forms_text(mutator: &mut Mutator, t: &IrTree, stmt: IrId) -> Option<(String, String)> {
         let table = single_table(t, stmt)?;
@@ -766,11 +602,11 @@ impl Oracle for Lateral {
     }
 
     fn template_select_stmt(&self, mutator: &mut Mutator) -> String {
-        TEMPLATES[mutator.rng.rand_int(TEMPLATES.len())].to_string()
+        ONE_TABLE_TEMPLATES[mutator.rng.rand_int(ONE_TABLE_TEMPLATES.len())].to_string()
     }
 
     fn is_oracle_select_stmt(&self, t: &mut IrTree, stmt: IrId) -> bool {
-        Self::is_plain_select_on_one_table(t, stmt)
+        is_plain_select_on_one_table(t, stmt)
     }
 
     fn post_fix_transform_select_stmt(
@@ -781,7 +617,7 @@ impl Oracle for Lateral {
         _run: usize,
     ) -> Vec<IrTree> {
         t.get_mut(stmt).parent = None;
-        if !Self::is_plain_select_on_one_table(t, stmt) {
+        if !is_plain_select_on_one_table(t, stmt) {
             return Vec::new();
         }
         let Some((lateral, json)) = Self::forms_text(mutator, t, stmt) else {
@@ -874,19 +710,6 @@ mod tests {
         m.ctx.v_table_without_column_types.push("v1".to_string());
         assert!(!names(&m).contains(&"v1".to_string()));
         assert!(names(&m).contains(&"v0".to_string()));
-    }
-
-    #[test]
-    fn classifies_types() {
-        assert_eq!(base_type_name("NUMERIC(10, 2)"), "numeric");
-        assert_eq!(base_type_name("double  precision"), "double precision");
-        assert_eq!(group_of("numeric"), Group::Number);
-        assert_eq!(group_of("varchar"), Group::Text);
-        assert_eq!(group_of("uuid"), Group::Other);
-        assert!(survives_json("int"));
-        assert!(!survives_json("numeric"));
-        assert!(!survives_json("char"));
-        assert!(!survives_json("uuid"));
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod index;
 pub mod lateral;
 pub mod norec;
 pub mod result;
+mod schema;
 pub mod shape;
 pub mod tlp;
 

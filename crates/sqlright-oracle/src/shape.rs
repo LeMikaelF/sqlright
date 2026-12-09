@@ -46,6 +46,44 @@ impl SingleTable {
     }
 }
 
+/// SELECT templates for the oracles that need a plain SELECT on one table
+/// with a WHERE clause (LATERAL and FKEY).
+pub const ONE_TABLE_TEMPLATES: &[&str] = &[
+    "SELECT x FROM x WHERE x = 0;",
+    "SELECT x FROM x WHERE x > 0 AND x < 10;",
+    "SELECT x FROM x WHERE x IS NOT NULL;",
+    "SELECT x FROM x AS a WHERE a.x <> 0 OR a.x IS NULL;",
+    "SELECT x FROM x WHERE x IN (0, 1, 2);",
+    "SELECT x FROM x WHERE x LIKE 'x';",
+    "SELECT x FROM x WHERE x = (SELECT MAX(x) FROM x);",
+];
+
+/// `SELECT ... FROM <one table> WHERE p` without aggregates, grouping,
+/// DISTINCT, LIMIT, window functions or set operators: its predicate
+/// is the filter of the forms of LATERAL and FKEY.
+pub fn is_plain_select_on_one_table(t: &IrTree, stmt: IrId) -> bool {
+    if t.ty(stmt) != IrType::SelectStmt {
+        return false;
+    }
+    if !ir_wrapper::check_node_num(t, stmt, 200) {
+        return false;
+    }
+    if ir_wrapper::is_exist_limit_clause(t, stmt)
+        || ir_wrapper::is_exist_set_operator(t, stmt)
+        || has_clause(t, stmt, IrType::GroupClause)
+        || has_clause(t, stmt, IrType::HavingClause)
+        || has_clause(t, stmt, IrType::IntoClause)
+        || has_clause(t, stmt, IrType::ForLockingClause)
+        || has_clause(t, stmt, IrType::WithClause)
+        || has_distinct(t, stmt)
+        || has_window_function(t, stmt)
+        || has_aggregate_call(t, stmt)
+    {
+        return false;
+    }
+    single_table(t, stmt).is_some() && where_expr(t, stmt).is_some()
+}
+
 /// The expression of the WHERE clause of the statement itself (not of a
 /// subquery), when it is not empty.
 pub fn where_expr(t: &IrTree, stmt: IrId) -> Option<IrId> {
