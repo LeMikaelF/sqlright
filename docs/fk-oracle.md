@@ -606,6 +606,17 @@ were Fail on tursopg and on PostgreSQL 16. Two other Fail verdicts on
 PostgreSQL 16 came from the Python harness: it printed a `bytea[]` value
 with a memory address.
 
+After the UPSERT and the random part of the table names, a last sample
+had all test statement kinds: 200 other seeds of each mode, and 20 test
+cases for each seed. The four runs gave no Fail:
+
+| Mode | Test cases | Database | Pass | Error | Fail |
+|---|---|---|---|---|---|
+| PostgreSQL | 1,383 | tursopg | 1,054 | 329 | 0 |
+| PostgreSQL | 1,383 | PostgreSQL 16.15 | 1,043 | 340 | 0 |
+| SQLite | 2,051 | turso SQLite frontend | 1,913 | 138 | 0 |
+| SQLite | 2,051 | SQLite 3.53.1 | 1,917 | 134 | 0 |
+
 ## Implementation plan
 
 ### Phase 1: the oracle with one FK
