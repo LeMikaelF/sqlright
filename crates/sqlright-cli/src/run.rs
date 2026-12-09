@@ -7,9 +7,11 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 
+use crate::harness;
+
 #[derive(Args, Debug)]
 pub struct RunArgs {
-    /// The oracle: NOREC, TLP, INDEX, EET, DQE or LATERAL.
+    /// The oracle: NOREC, TLP, INDEX, EET, DQE, LATERAL or FKEY.
     #[arg(long, default_value = "NOREC")]
     pub oracle: String,
     /// The harness binary, built with `cargo afl build --release`.
@@ -135,6 +137,9 @@ pub fn run(args: RunArgs) -> Result<()> {
         cmd.env("SQLRIGHT_OUTPUT", out.join(format!("output_{name}.txt")));
         cmd.env("SQLRIGHT_BUG_DIR", &bug_dir);
         cmd.env("SQLRIGHT_SELECT_COUNT", args.selects.to_string());
+        for (key, value) in harness::oracle_env(&args.oracle) {
+            cmd.env(key, value);
+        }
         if args.dry_run || jobs > 1 || !show_ui {
             println!("{}", describe(&cmd));
         }

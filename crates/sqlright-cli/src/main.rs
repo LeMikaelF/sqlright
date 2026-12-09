@@ -38,7 +38,7 @@ enum Command {
     Mutate {
         /// The seed: a SQL file.
         seed: PathBuf,
-        /// The oracle: NOREC, TLP, INDEX, EET, DQE or LATERAL.
+        /// The oracle: NOREC, TLP, INDEX, EET, DQE, LATERAL or FKEY.
         #[arg(long, default_value = "NOREC")]
         oracle: String,
         /// A directory of SQL files for the mutation library (repeatable).
@@ -61,7 +61,7 @@ enum Command {
     Replay {
         /// The test case: a SQL file with result markers.
         case: PathBuf,
-        /// The oracle: NOREC, TLP, INDEX, EET, DQE or LATERAL.
+        /// The oracle: NOREC, TLP, INDEX, EET, DQE, LATERAL or FKEY.
         #[arg(long, default_value = "NOREC")]
         oracle: String,
         /// The harness binary.
@@ -78,7 +78,7 @@ enum Command {
     Minimize {
         /// The test case: a SQL file with result markers.
         case: PathBuf,
-        /// The oracle: NOREC, TLP, INDEX, EET, DQE or LATERAL.
+        /// The oracle: NOREC, TLP, INDEX, EET, DQE, LATERAL or FKEY.
         #[arg(long, default_value = "NOREC")]
         oracle: String,
         /// The harness binary.
@@ -297,7 +297,7 @@ fn replay(
         std::fs::read_to_string(case).with_context(|| format!("cannot read {}", case.display()))?;
     let engine = make_engine(oracle, &[], None, 0)?;
     let tc = case_from_text(&text);
-    let output = harness::run(harness_bin, &text, timeout)?;
+    let output = harness::run(harness_bin, &text, timeout, &harness::oracle_env(oracle))?;
     if raw {
         println!("--- harness output");
         print!("{output}");

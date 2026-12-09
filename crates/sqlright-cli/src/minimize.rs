@@ -79,7 +79,8 @@ impl Minimizer<'_> {
             marked_runs: split_runs(&text),
             unmarked_runs: Vec::new(),
         };
-        let output = harness::run(self.harness_bin, &text, self.timeout)?;
+        let env = harness::oracle_env(self.engine.oracle.oracle_type());
+        let output = harness::run(self.harness_bin, &text, self.timeout, &env)?;
         let (verdict, _) = self.engine.compare(&case, &output);
         Ok(verdict == OraCompRes::Fail)
     }
@@ -87,8 +88,8 @@ impl Minimizer<'_> {
     /// Remove whole oracle groups while the case still fails. A group is
     /// the result blocks of one oracle SELECT: the block numbered 0 and
     /// the blocks after it up to the next block numbered 0 (two blocks for
-    /// NOREC, TLP, EET and LATERAL, three for DQE, one for INDEX). A block
-    /// is identified by its position, not by its number.
+    /// NOREC, TLP, EET and LATERAL, three for DQE, four for FKEY, one for
+    /// INDEX). A block is identified by its position, not by its number.
     fn remove_oracle_groups(&mut self, runs: &mut Runs) -> Result<()> {
         loop {
             let groups = block_groups(&runs[0]);

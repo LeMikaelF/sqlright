@@ -11,6 +11,8 @@
 //!   `DELETE ... RETURNING *` with the same WHERE clause touch the same rows.
 //! - [`lateral::Lateral`]: a LATERAL join returns the same rows as its
 //!   JSON form (`json_to_recordset` over `json_group_array`).
+//! - [`fkey::Fkey`]: a write on a table with a foreign key changes the
+//!   same rows as plain SQL that does the work of the foreign key.
 //!
 //! [`shape`] has the tests on the shape of a SELECT and the row comparison
 //! that the last three share.
@@ -19,6 +21,7 @@
 
 pub mod dqe;
 pub mod eet;
+pub mod fkey;
 pub mod index;
 pub mod lateral;
 pub mod norec;
@@ -38,9 +41,10 @@ pub fn oracle_by_name(name: &str) -> Option<Box<dyn Oracle>> {
         "EET" => Some(Box::new(eet::Eet)),
         "DQE" => Some(Box::new(dqe::Dqe)),
         "LATERAL" => Some(Box::new(lateral::Lateral)),
+        "FKEY" => Some(Box::new(fkey::Fkey::new(fkey::Dialect::from_env()))),
         _ => None,
     }
 }
 
 /// The names `oracle_by_name` accepts.
-pub const ORACLE_NAMES: &[&str] = &["NOREC", "TLP", "INDEX", "EET", "DQE", "LATERAL"];
+pub const ORACLE_NAMES: &[&str] = &["NOREC", "TLP", "INDEX", "EET", "DQE", "LATERAL", "FKEY"];

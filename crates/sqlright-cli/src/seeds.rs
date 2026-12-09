@@ -99,7 +99,7 @@ fn drop_failing_statements(
             text.push_str(";\n");
             text.push_str(&format!("SELECT '{MARK} {i}';\n"));
         }
-        let output = harness::run(harness_bin, &text, timeout)?;
+        let output = harness::run(harness_bin, &text, timeout, &[])?;
         let mut failed = std::collections::HashSet::new();
         let mut current = 0usize;
         for line in output.lines() {

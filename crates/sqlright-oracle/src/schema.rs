@@ -20,6 +20,9 @@ pub(crate) enum Group {
 #[derive(Debug, Clone)]
 pub(crate) struct Column {
     pub(crate) name: String,
+    /// The type name as the column definition writes it, with its
+    /// parameters (`NUMERIC(10, 2)`).
+    pub(crate) type_name: String,
     /// The type name without its parameters, for the column definition
     /// list of `json_to_recordset`.
     pub(crate) declared_type: String,
@@ -63,6 +66,7 @@ fn column_of(name: &str, typename: &str) -> Column {
     let declared_type = base_type_name(typename);
     Column {
         name: name.to_string(),
+        type_name: typename.to_string(),
         group: group_of(&declared_type),
         selectable: survives_json(&declared_type),
         declared_type,
@@ -146,5 +150,12 @@ mod tests {
         assert!(!survives_json("numeric"));
         assert!(!survives_json("char"));
         assert!(!survives_json("uuid"));
+    }
+
+    #[test]
+    fn a_column_keeps_its_type_name_as_written() {
+        let c = column_of("c1", "NUMERIC(10, 2)");
+        assert_eq!(c.type_name, "NUMERIC(10, 2)");
+        assert_eq!(c.declared_type, "numeric");
     }
 }

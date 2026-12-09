@@ -204,6 +204,9 @@ pub fn format_report(oracle: &dyn Oracle, all: &AllCompRes) -> String {
                 "Fourth stmt res is (str): {}\nFourth stmt is (int): {}\n",
                 res.res_str_3, res.res_int_3
             ));
+            for note in &res.v_res_str {
+                out.push_str(&format!("Note: {note}\n"));
+            }
         }
     } else {
         out.push_str("Multiple runs: \n");
