@@ -631,6 +631,30 @@ cases for each seed. The four runs gave no Fail:
 | SQLite | 2,051 | turso SQLite frontend | 1,913 | 138 | 0 |
 | SQLite | 2,051 | SQLite 3.53.1 | 1,917 | 134 | 0 |
 
+The rule for equal counts (rule 10) had a sample of its own. The sample
+had the 300 newest queue entries of each mode in the campaign of
+2026-12-09, at 23:45 UTC. The mutator made these test cases, thus many
+of their `CREATE TABLE` statements fail. The old build is the build
+before the rule. The six runs gave no Fail:
+
+| Mode | Test cases | Database | Build | Pass | Error | Fail |
+|---|---|---|---|---|---|---|
+| PostgreSQL | 300 | tursopg | old | 204 | 96 | 0 |
+| PostgreSQL | 300 | tursopg | new | 274 | 26 | 0 |
+| PostgreSQL | 300 | PostgreSQL 16.15 | new | 258 | 42 | 0 |
+| SQLite | 300 | turso SQLite frontend | old | 288 | 12 | 0 |
+| SQLite | 300 | turso SQLite frontend | new | 298 | 2 | 0 |
+| SQLite | 300 | SQLite 3.53.1 | new | 298 | 2 | 0 |
+
+With the new build, FKEY compared 515 of the 864 oracle SELECTs on
+tursopg. The old build compared 306. On the turso SQLite frontend, the
+new build compared 749 of 832 SELECTs, and the old build 598. On
+tursopg, 335 of the 349 SELECTs that the new build did not compare
+stopped at an error in the model. Most of these errors come from a
+predicate that does not fit its column type, for example `LIKE` on an
+`integer` column. 45 come from an INSERT test statement that copies rows
+from the base table that does not exist.
+
 ## Implementation plan
 
 ### Phase 1: the oracle with one FK
@@ -706,6 +730,11 @@ The code differs from the first design (commit 3866a6b) in these points:
 - In PostgreSQL mode, the setup starts with `RESET ROLE` (see "Rules that
   differ"). In part 2 of the campaign of 2026-12-09, 44% of the queue of
   one instance had `SET ROLE`, and these test cases gave only Error.
+- An error before the `setup` row does not stop the comparison when the
+  counts are equal (rule 10). In part 4 of the campaign of 2026-12-09,
+  half of the test cases of one PostgreSQL instance gave Error. In most
+  of them, the copy from a base table that the test case did not create
+  failed.
 
 ## Open decisions
 
