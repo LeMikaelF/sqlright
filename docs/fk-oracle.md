@@ -345,8 +345,14 @@ The alias `a` is the table name or the alias of the oracle SELECT. Thus
 the predicate keeps its names. A subquery in the predicate reads `t`, which
 the test statement does not change.
 
-The table names are `fkNp`, `fkNc`, `fkNps` and `fkNcs`. `N` comes from
-`Mutator::gen_id_name`, so the names are new in each test case.
+The table names are `fkNp`, `fkNc`, `fkNps` and `fkNcs`. In the code, the
+prefix `fkN` is `fk<N>x<R>`. `N` comes from `Mutator::gen_id_name`, and
+`R` is a random number from 0 to 9999. The mutator learns table names
+from the queue. Thus a statement of the test case can name an FKEY table
+of an earlier test case, as in `REFERENCES fk53p (c2)`. SQLite accepts
+this name before the table exists. Then that FK also checks the real
+parent, but not the shadow parent. The random part makes such a match
+rare.
 
 Each oracle SELECT makes four tables. With the default
 `SQLRIGHT_SELECT_COUNT` (10), a test case makes 40 tables. Thus an FKEY
@@ -667,6 +673,11 @@ The code differs from the first design (commit 3866a6b) in these points:
 - In PostgreSQL mode, a `serial` column of the parent becomes an integer
   column (see "The scenario generator"). The UPSERT validation found
   this problem.
+- The table names have a random part. In the campaign of 2026-12-09, a
+  test case had `CREATE TABLE v0 (c1 text REFERENCES fk53p (c2) ...)`
+  before its forms, and FKEY then made the table `fk53p`. The UPDATE of
+  `fk53p` failed with `foreign key mismatch - "v0" referencing "fk53p"`,
+  and the UPDATE of the shadow parent did not fail.
 
 ## Open decisions
 

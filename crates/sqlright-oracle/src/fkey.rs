@@ -175,8 +175,17 @@ impl Fkey {
         {
             return None;
         }
+        // The mutator learns table names from the queue, so a table of the
+        // test case can name an FKEY table of an earlier test case, as in
+        // `REFERENCES fk53p (c2)`. SQLite accepts the name before the
+        // table exists, and then that FK also checks the real parent. A
+        // random part makes the names of this test case new.
         let id = mutator.gen_id_name();
-        let prefix = format!("fk{}", id.trim_start_matches('v'));
+        let prefix = format!(
+            "fk{}x{}",
+            id.trim_start_matches('v'),
+            mutator.rng.rand_int(10_000)
+        );
         let mut generator = Generator {
             rng: &mut mutator.rng,
             ctx: &mutator.ctx,
