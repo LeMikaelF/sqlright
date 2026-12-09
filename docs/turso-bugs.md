@@ -831,6 +831,69 @@ Found by: the triage of the FKEY validation sample. turso c868177.
 Issue: not filed yet. It is a variant of #11441, so it goes as a comment
 there.
 
+## 30. Crash: a cast to char(n) with a very large n allocates n bytes
+
+```sql
+SELECT CAST('a' AS char(2147483644));
+```
+
+```text
+memory allocation of 2147483644 bytes failed
+```
+
+The process stops with SIGABRT when its memory limit is 4 GB, as in the
+campaign. With a limit of 16 GB, the allocation succeeds and the
+statement fails with `string or blob too big`. Thus one statement makes
+tursopg allocate 2 GB before it examines the length. PostgreSQL 16
+refuses the type: `length for type char cannot exceed 10485760`. tursopg
+accepts a `char(n)` column with such an `n` too. An INSERT into
+`char(2147483644)` stops the process in the same way, and a value in a
+`char(20000000)` column takes 20 MB. `varchar(2147483644)` does not pad,
+so it has no such problem. Closed issue #11260 was the same problem in
+`lpad` and `rpad`: they made the whole string before the length check.
+
+Found by: the FKEY campaign of 2026-12-09, as an AFL++ crash (`sig:06`).
+The test case had `CREATE TABLE v34 (..., c37 CHAR (2147483644), ...)`,
+and FKEY copied the rows of that table. turso c868177.
+
+Issue: not filed yet.
+
+## 31. A numeric value compared with an `int PRIMARY KEY` column finds the wrong rows
+
+```sql
+CREATE TABLE t (c INT PRIMARY KEY);
+INSERT INTO t VALUES (1), (2), (3);
+SELECT c FROM t WHERE c = 2.0;    -- no row           (PostgreSQL: 2)
+SELECT c FROM t WHERE c > 1.5;    -- no row           (PostgreSQL: 2, 3)
+SELECT c FROM t WHERE c < 2.5;    -- 1, 2, 3          (PostgreSQL: 1, 2)
+SELECT c, c = 2.0 FROM t;         -- only 2 is true   (correct)
+DELETE FROM t WHERE c = 2.0;      -- deletes no row   (PostgreSQL: deletes 2)
+```
+
+tursopg makes an `int PRIMARY KEY` or `bigint PRIMARY KEY` column a
+rowid alias (turso issue #10441). A decimal literal such as `2.0` has
+the type `numeric`, and `typeof(2.0)` is `blob` in tursopg. `EXPLAIN`
+shows `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)`. Thus the rowid
+lookup compares the rowid with a blob. In the SQLite type order, a blob
+is greater than every integer. As a result, `=` and `>` find no row and
+`<` finds every row. The same comparison as an expression gives the
+correct result.
+
+An IN list with one decimal literal gives the type `numeric` to all its
+values. Thus `c IN ('2', 0.5)` finds no row, and `c IN ('2', 7)` finds
+row 2. A `UNIQUE` index on an `int` column and a primary key of two
+columns give the correct rows. The SQLite frontend with `INTEGER PRIMARY
+KEY` and `c = 2.0` gives the correct rows too.
+
+Found by: the FKEY oracle, in the PostgreSQL instance of the campaign of
+2026-12-09, after 40 minutes. The test statement was `UPDATE fk32p AS
+v26 SET c27 = 4 WHERE c27 IN (50, '2', 0.129910)`, with `ON UPDATE
+CASCADE`. It changed no row of the parent. The model reads the same
+predicate in an `EXISTS` subquery, so it changed the children of parent
+2. turso c868177.
+
+Issue: not filed yet. Related: #10441 and #9593 (numeric comparisons).
+
 ## The 12-hour campaign of 2026-11-05: findings and issues
 
 Three `afl-fuzz` instances (NoREC, TLP, INDEX) for 12 hours, turso commit
