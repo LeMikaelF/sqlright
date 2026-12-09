@@ -867,7 +867,7 @@ SELECT c FROM t WHERE c = 2.0;    -- no row           (PostgreSQL: 2)
 SELECT c FROM t WHERE c > 1.5;    -- no row           (PostgreSQL: 2, 3)
 SELECT c FROM t WHERE c < 2.5;    -- 1, 2, 3          (PostgreSQL: 1, 2)
 SELECT c, c = 2.0 FROM t;         -- only 2 is true   (correct)
-DELETE FROM t WHERE c = 2.0;      -- deletes no row   (PostgreSQL: deletes 2)
+DELETE FROM t WHERE c < 2.5;      -- deletes 1, 2, 3  (PostgreSQL: deletes 1, 2)
 ```
 
 tursopg makes an `int PRIMARY KEY` or `bigint PRIMARY KEY` column a
@@ -877,7 +877,9 @@ shows `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)`. Thus the rowid
 lookup compares the rowid with a blob. In the SQLite type order, a blob
 is greater than every integer. As a result, `=` and `>` find no row and
 `<` finds every row. The same comparison as an expression gives the
-correct result.
+correct result. Thus an UPDATE or a DELETE with such a comparison
+changes the wrong rows: `DELETE FROM t WHERE c < 2.5` deletes row 3, and
+`DELETE FROM t WHERE c = 2.0` deletes no row.
 
 An IN list with one decimal literal gives the type `numeric` to all its
 values. Thus `c IN ('2', 0.5)` finds no row, and `c IN ('2', 7)` finds
@@ -890,7 +892,8 @@ Found by: the FKEY oracle, in the PostgreSQL instance of the campaign of
 v26 SET c27 = 4 WHERE c27 IN (50, '2', 0.129910)`, with `ON UPDATE
 CASCADE`. It changed no row of the parent. The model reads the same
 predicate in an `EXISTS` subquery, so it changed the children of parent
-2. turso c868177.
+2. In part 3 of the campaign, `DELETE ... WHERE (c6 > 1 AND c6 <
+4.585444) OR c6 = 3` also deleted parent 10. turso c868177.
 
 Issue: not filed yet. Related: #10441 and #9593 (numeric comparisons).
 
