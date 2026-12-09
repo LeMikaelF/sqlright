@@ -897,6 +897,36 @@ predicate in an `EXISTS` subquery, so it changed the children of parent
 
 Issue: not filed yet. Related: #10441 and #9593 (numeric comparisons).
 
+## 32. Crash: a domain CHECK with a qualified column name panics in a cast
+
+```sql
+CREATE DOMAIN d AS int CHECK (x.x > 0);
+SELECT CAST(5 AS d);
+```
+
+```text
+thread 'main' panicked at core/translate/expr/translator.rs:304:13:
+internal error: entered unreachable code: Qualified should be resolved to a Column before translation
+```
+
+PostgreSQL 16 refuses the CREATE DOMAIN: `missing FROM-clause entry for
+table "x"`. tursopg accepts the domain. Then a cast to the domain
+panics. An INSERT into a column of type `d[]` panics in the same way.
+With a column of type `d`, the CREATE TABLE fails with `Corrupt
+database: malformed database schema (t) - no such table: x`, as in
+finding 29. With a name that is not qualified (`CHECK (x > 0)`), the
+INSERT into a `d[]` column fails with `no such column: x`, and there is
+no panic. Turso issue #11441 has the same cause: tursopg does not
+examine the CHECK expression at CREATE DOMAIN.
+
+Found by: part 4 of the FKEY campaign of 2026-12-09, as an AFL++ crash.
+The test case had three statements: a CREATE DOMAIN with `x . x` in the
+CHECK, `CREATE TABLE v0 (c1 posint [ 2 ])` and `INSERT INTO v0 VALUES
+(5)`. turso c868177.
+
+Issue: not filed yet. It has the same cause as #11441, but it is a
+crash. Thus it can go as a comment there or as an issue of its own.
+
 ## The 12-hour campaign of 2026-11-05: findings and issues
 
 Three `afl-fuzz` instances (NoREC, TLP, INDEX) for 12 hours, turso commit
