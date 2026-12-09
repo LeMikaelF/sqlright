@@ -36,8 +36,8 @@ crates/sqlright-ir/         The IR: IrTree arena, IrNode, IrType, DataType, Data
 crates/sqlright-pg-parser/  Lexer, LALR driver, generated tables and actions. parse_query().
 crates/sqlright-mutator/    Mutator (libraries, mutation strategies), ir_wrapper, fix
                             (name instantiation), the Oracle trait, reloption generator.
-crates/sqlright-oracle/     The oracles (NOREC, TLP, INDEX, EET, DQE, LATERAL); result
-                            extraction and comparison.
+crates/sqlright-oracle/     The oracles (NOREC, TLP, INDEX, EET, DQE, LATERAL, FKEY);
+                            result extraction and comparison.
 crates/sqlright-afl/        Engine (the fuzz loop of afl-fuzz.cpp) and the afl_custom_* C API.
 crates/sqlright-cli/        The `sqlright` command.
 crates/sqlright-harness-tursopg/  The AFL++ target. Its own Cargo workspace (see below).
@@ -77,7 +77,7 @@ and repeats the marker in its output.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `SQLRIGHT_ORACLE` | `NOREC`, `TLP`, `INDEX`, `EET`, `DQE` or `LATERAL` | `NOREC` |
+| `SQLRIGHT_ORACLE` | `NOREC`, `TLP`, `INDEX`, `EET`, `DQE`, `LATERAL` or `FKEY` | `NOREC` |
 | `SQLRIGHT_SEED_DIR` | the afl-fuzz input directory, also used for the library | none |
 | `SQLRIGHT_INIT_LIB` | more library directories, separated by `:` | none |
 | `SQLRIGHT_OUTPUT` | the file the harness writes | `/tmp/sqlright_output.txt` |
@@ -87,17 +87,20 @@ and repeats the marker in its output.
 | `SQLRIGHT_MAX_BYTES` | most bytes of test case text from one queue entry | 67108864 |
 | `SQLRIGHT_RNG_SEED` | fixed random seed | the seed AFL++ gives |
 | `SQLRIGHT_DEBUG` | messages on stderr | off |
+| `SQLRIGHT_DIALECT` | `sqlite`: FKEY makes forms for the SQLite frontend of turso, and the harness runs them there | tursopg |
 
-`sqlright run` sets all of them. It also sets `AFL_CUSTOM_MUTATOR_ONLY=1`,
-`AFL_DISABLE_TRIM=1` and `AFL_FRAMESHIFT_DISABLE=1`, because byte-level
+`sqlright run` sets all of them except `SQLRIGHT_DIALECT`, which goes from
+its own environment to the mutator and to the harness. It also sets
+`AFL_CUSTOM_MUTATOR_ONLY=1`, `AFL_DISABLE_TRIM=1` and
+`AFL_FRAMESHIFT_DISABLE=1`, because byte-level
 mutations of SQL text only make statements that do not parse.
 
 ## Oracles
 
-Each oracle takes a SELECT statement and makes two or three forms of it
-that must give the same result. The oracle decides which SELECTs it can
-use (`is_oracle_select_stmt`), the mutator keeps such SELECTs in a
-library, and the forms are made after the names are filled in
+Each oracle takes a SELECT statement and makes two to four forms of it.
+The results of the forms must agree. The oracle decides which SELECTs it can
+use (`is_oracle_select_stmt`). The mutator keeps such SELECTs in a
+library. The oracle makes the forms after the mutator fills in the names
 (`post_fix_transform_select_stmt`).
 
 | Oracle | Takes | Compares | From |
@@ -108,6 +111,7 @@ library, and the forms are made after the names are filled in
 | `EET` | `SELECT ... FROM ... WHERE p`, no window function | the rows with the rows of the same SELECT after its predicate and some targets are wrapped in forms the optimizer cannot simplify | SQLancer (Jiang and Su, OSDI 2024) |
 | `DQE` | `SELECT ... FROM t WHERE p` on one table | `SELECT *`, `UPDATE t SET c = c ... RETURNING *` and `DELETE ... RETURNING *` with the same WHERE clause | SQLancer (Song and others, ICSE 2023) |
 | `LATERAL` | `SELECT ... FROM t WHERE p` on one table | a query with one or two LATERAL joins (the predicate is the filter of the first) with the same query in its JSON form | SQLancer (LeMikaelF branch `claude/sqlancer-oracle-mysql-postgres-6i35zm`), from the turso simulator |
+| `FKEY` | `SELECT ... FROM t WHERE p` on one table | the rows of a parent and a child table with a foreign key after a write, with the rows of the same tables without the foreign key after plain SQL did the work of the FK | SQLRight (`docs/fk-oracle.md`) |
 
 The three oracles from SQLancer compare whole result rows as sorted
 multisets (`shape::compare_row_sets`). A row of NULLs is an empty line
@@ -146,6 +150,33 @@ floating point, text, boolean, date, timestamp and time. `NUMERIC` loses
 its scale in JSON (`1.50` becomes `1.5`), `CHAR` always has a modifier,
 and `UUID`, `JSONB` and arrays cannot go into JSON; such columns are used
 in predicates only.
+
+FKEY tests the foreign key (FK) code. From the table of the oracle SELECT
+and the other tables of the test case, it makes two pairs of tables. Each
+pair has a parent and a child. The real pair has an FK. The shadow pair
+has the same columns and keys, but no FK. A test statement runs on the
+real pair: a DELETE or an UPDATE of the parent with the predicate `p`, or
+an INSERT or an UPDATE of the child. On the shadow pair, plain UPDATE and
+DELETE statements do the work of the FK action. Two counts tell if the
+real statement must fail. The four forms are the setup, the model, the
+test statement and the real rows after it. `docs/fk-oracle.md` gives the
+design and the verdict rules.
+
+FK enforcement is off by default in turso. The harness turns it on with
+`SQLRIGHT_FOREIGN_KEYS=1`, which `sqlright run`, `replay` and `minimize`
+set for FKEY only. With `SQLRIGHT_DIALECT=sqlite`, the harness runs the
+test cases on the SQLite frontend of turso, and FKEY makes forms for it.
+The test cases stay in PostgreSQL syntax. Thus the seeds of this mode are
+the statements that the SQLite frontend accepts (see Run).
+
+Many test cases have empty tables. Thus the setup also adds three parent
+rows with fixed keys (`1`, `'a'`, `'2020-01-01'` and more) and four child
+rows. Some test statements select these rows by their key. tursopg
+fails every FK action on a `date`, `time` or `timestamp` key (finding 25).
+Thus, in PostgreSQL mode, such keys get only NO ACTION and RESTRICT. FKEY
+reads its result blocks from the raw output, because it needs the error
+text. An error in the setup, the model or the last SELECT makes the
+verdict Error.
 
 ### SQLancer oracles that are not ported
 
@@ -205,13 +236,35 @@ target/release/sqlright replay work/norec/bugs/bug_NOREC_<hash>.sql --oracle NOR
 target/release/sqlright minimize work/norec/bugs/bug_NOREC_<hash>.sql --oracle NOREC --harness $H
 ```
 
+FKEY on the SQLite frontend needs its own seeds and the variable in every
+command:
+
+```bash
+export SQLRIGHT_DIALECT=sqlite
+target/release/sqlright seeds --from corpus/postgres/inputs --out work/seeds-sqlite-pg --harness $H
+target/release/sqlright seeds --from turso/postgres/conformance/pg-sqltests --out work/seeds-sqlite-turso --harness $H
+target/release/sqlright run --oracle FKEY --harness $H --in work/seeds-sqlite-pg --lib work/seeds-sqlite-turso --out work/fkey-sqlite --time 3600 --selects 3
+```
+
+Each FKEY oracle SELECT makes four tables, so FKEY runs with
+`--selects 3`.
+
 The harness filter in `seeds` matters: most statements of the PostgreSQL
 regression tests use features tursopg rejects. A test case whose schema
 statements fail gives the oracle only errors.
 
-The harness reads one variable: `SQLRIGHT_STMT_TIMEOUT_MS`, the time limit
-of one statement in milliseconds (default 2000). A slow statement takes the
-whole limit in each run of a multi-run test case. In a campaign, the INDEX
+The harness reads three variables:
+
+- `SQLRIGHT_STMT_TIMEOUT_MS`: the time limit of one statement in
+  milliseconds (default 2000).
+- `SQLRIGHT_FOREIGN_KEYS=1`: FK enforcement on. tursopg has no SQL
+  statement that turns it on.
+- `SQLRIGHT_DIALECT=sqlite`: the SQLite frontend of turso instead of
+  tursopg. The harness splits the input with `turso_pg::split_statements`
+  in both modes.
+
+A slow statement takes the whole limit in each run of a multi-run test
+case. In a campaign, the INDEX
 and TLP instances fell to less than one test case each second, and a limit
 of 250 ms brought them back to about 50. A few statements run past any
 limit, because they are one long instruction (`repeat`, `lpad` or `LIKE` on
@@ -374,7 +427,8 @@ comparison (finding 17).
   function name list in `crates/sqlright-afl/src/engine.rs`.
 - The harness prints NULL as nothing, so a row `(1, NULL, 2)` and a row
   `(1, 2, NULL)` print the same. The row comparison of EET, DQE and
-  LATERAL cannot see a NULL that moved to another column.
+  LATERAL cannot see a NULL that moved to another column. FKEY selects
+  `c IS NULL` for each column, so it sees such a move.
 - AFL++ reports some instability for the harness (the coverage of a run
   changes with hash map iteration order inside turso). AFL++ handles it; it
   only lowers the value of the coverage feedback.

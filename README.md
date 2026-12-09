@@ -33,7 +33,10 @@ target/release/sqlright run --oracle NOREC --harness $H --in work/seeds-pg --lib
 ```
 
 Oracles: `NOREC`, `TLP`, `INDEX` (from SQLRight), `EET`, `DQE`, `LATERAL`
-(from SQLancer; see the oracle table in [AGENTS.md](AGENTS.md)). Bug
+(from SQLancer) and `FKEY` (foreign keys, see
+[docs/fk-oracle.md](docs/fk-oracle.md)). The oracle table in
+[AGENTS.md](AGENTS.md) says what each one compares. FKEY also runs on the
+SQLite frontend of turso with `SQLRIGHT_DIALECT=sqlite`. Bug
 reports appear in `work/norec/bugs/`
 as `bug_<oracle>_<hash>.txt` (the report) and `.sql` (the test case).
 `stats_<pid>.txt` in the same directory counts what the mutator did.

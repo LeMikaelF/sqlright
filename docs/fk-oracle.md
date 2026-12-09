@@ -1,7 +1,11 @@
 # FKEY: an oracle for foreign keys
 
-Status: design. Nothing in this document is implemented. A prototype
-harness ran the examples on turso commit c868177, the submodule commit.
+Status: phase 1 is implemented in `crates/sqlright-oracle/src/fkey.rs`,
+with keys of two columns and test statements on the child (part of phase
+2). Twin runs, `ALTER TABLE ... ADD FOREIGN KEY`, `ON CONFLICT DO UPDATE`
+and several FKs are not implemented. "Changes in the implementation" lists
+where the code differs from the first design. The examples ran on turso
+commit c868177, the submodule commit.
 
 ## Goal
 
@@ -63,22 +67,30 @@ CREATE TABLE fk0p (c1 int, c2 date PRIMARY KEY, c3 text);
 CREATE TABLE fk0c (r0 date REFERENCES fk0p (c2) ON DELETE SET NULL ON UPDATE CASCADE, n0 int);
 CREATE TABLE fk0ps (c1 int, c2 date PRIMARY KEY, c3 text);
 CREATE TABLE fk0cs (r0 date, n0 int);
-INSERT INTO fk0p SELECT c1, c2, c3 FROM v0 WHERE c2 IS NOT NULL ON CONFLICT DO NOTHING;
-INSERT INTO fk0c SELECT c4, c5 FROM v1 WHERE c4 IS NULL OR c4 IN (SELECT c2 FROM fk0p);
-INSERT INTO fk0ps SELECT * FROM fk0p;
-INSERT INTO fk0cs SELECT * FROM fk0c;
-SELECT 'p', c1, c2, c3, c1 IS NULL, c3 IS NULL FROM fk0p;
+INSERT INTO fk0ps SELECT v0.c1, v0.c2, v0.c3 FROM v0 WHERE v0.c2 IS NOT NULL LIMIT 50 ON CONFLICT DO NOTHING;
+INSERT INTO fk0cs SELECT v1.c4, v1.c5 FROM v1
+  WHERE v1.c4 IS NULL OR EXISTS (SELECT 1 FROM fk0ps WHERE fk0ps.c2 = v1.c4) LIMIT 50;
+INSERT INTO fk0p SELECT * FROM fk0ps;
+INSERT INTO fk0c SELECT * FROM fk0cs;
+SELECT 'setup', (SELECT count(*) FROM fk0p), (SELECT count(*) FROM fk0ps),
+  (SELECT count(*) FROM fk0c), (SELECT count(*) FROM fk0cs);
+SELECT 'p', c1, c2, c3, c1 IS NULL, c2 IS NULL, c3 IS NULL FROM fk0p;
 SELECT 'c', r0, n0, r0 IS NULL, n0 IS NULL FROM fk0c;
 ```
+
+The shadow pair is filled first. Then the real pair gets a copy of the
+shadow rows. If turso refuses a valid real row, the `setup` row shows it:
+the real pair has fewer rows than the shadow pair.
 
 Form 1 is the model:
 
 ```sql
-UPDATE fk0cs SET r0 = NULL WHERE r0 IN (SELECT v0.c2 FROM fk0ps AS v0 WHERE v0.c1 > 1);
+UPDATE fk0cs SET r0 = NULL
+  WHERE EXISTS (SELECT 1 FROM fk0ps AS v0 WHERE (v0.c1 > 1) AND v0.c2 = fk0cs.r0);
 DELETE FROM fk0ps AS v0 WHERE v0.c1 > 1;
 SELECT 'model:orphans', count(*) FROM fk0cs
-  WHERE r0 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fk0ps WHERE fk0ps.c2 = fk0cs.r0);
-SELECT 'p', c1, c2, c3, c1 IS NULL, c3 IS NULL FROM fk0ps;
+  WHERE fk0cs.r0 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fk0ps WHERE fk0ps.c2 = fk0cs.r0);
+SELECT 'p', c1, c2, c3, c1 IS NULL, c2 IS NULL, c3 IS NULL FROM fk0ps;
 SELECT 'c', r0, n0, r0 IS NULL, n0 IS NULL FROM fk0cs;
 ```
 
@@ -95,7 +107,7 @@ The model predicts no error and this state (the SQLite frontend output):
 
 ```text
 model:orphans|0
-p|1|2020-01-01|a|0|0
+p|1|2020-01-01|a|0|0|0
 c|2020-01-01|10|0|0
 c|NULL|20|1|0
 c|NULL|40|1|0
@@ -122,7 +134,7 @@ forms run in this order:
 
 | Form | Statements | Output block |
 |---|---|---|
-| 0 | Create the real pair and the shadow pair. Fill the real pair. Copy the real rows into the shadow pair. Select the real rows. | The real state before the test statement |
+| 0 | Create the real pair and the shadow pair. Fill the shadow pair. Copy the shadow rows into the real pair. Count the rows of the four tables. Select the real rows. | The counts and the real state before the test statement |
 | 1 | The model: the RESTRICT count, the action on the shadow child, the test statement on the shadow parent, the orphan count, the shadow rows | The counts and the predicted state |
 | 2 | The test statement on the real pair | Empty, or the error |
 | 3 | Select the real rows | The real state after the test statement |
@@ -146,7 +158,20 @@ more than zero.
 | Error | No error | Any | Fail: a missing check |
 | Error | Another error | Any | Error: not compared |
 
-The verdict is also Error when block 0, 1 or 3 holds an error.
+Before these rules, FKEY reads the `setup` row of block 0. When the real
+pair and the shadow pair do not have the same numbers of rows, the
+verdict is Fail: turso refused a row that obeys the FK. There is one
+exception. When block 0 also holds an error that is not an FK error, the
+verdict is Error (rule 10 of "Rules against false reports").
+
+The verdict is also Error in these cases:
+
+- Block 0, 1 or 3 holds an error.
+- The `model:ambiguous` count is more than zero.
+- A state has more than 2000 rows.
+
+The report has a note for each oracle SELECT that gives the rule of its
+verdict.
 
 An FK error is an error whose message holds `foreign key constraint`,
 with the letter case ignored. tursopg and SQLite both write these words.
@@ -172,9 +197,13 @@ The model uses these names:
 - `p`: the predicate of the oracle SELECT.
 - `e`: the new key expression of an UPDATE test statement.
 
-The old keys of a DELETE are `SELECT v0.k FROM ps AS v0 WHERE p`. The old
-keys of an UPDATE are only the keys that change:
-`SELECT v0.k FROM ps AS v0 WHERE p AND v0.k IS DISTINCT FROM e`.
+The child rows of the changed parents (`rows` in the table that follows)
+are the rows that obey this condition:
+`EXISTS (SELECT 1 FROM ps AS v0 WHERE (p) AND v0.k = cs.r)`. For an
+UPDATE, only the parents whose key changes count, so the condition also
+has `v0.k IS DISTINCT FROM (e)`. A key of two columns compares each
+column. The model uses `EXISTS` and not `IN`, because `IN` cannot compare
+two columns in both frontends, and because `IN` with a NULL is not false.
 
 The model uses the ON DELETE action for a DELETE and the ON UPDATE action
 for an UPDATE:
@@ -183,10 +212,14 @@ for an UPDATE:
 |---|---|---|
 | NO ACTION | None | The orphan count is more than zero |
 | RESTRICT | None | The RESTRICT count is more than zero |
-| CASCADE on DELETE | `DELETE FROM cs WHERE r IN (old keys)` | The orphan count is more than zero (not expected) |
-| CASCADE on UPDATE | `UPDATE cs SET r = (SELECT e FROM ps AS v0 WHERE v0.k = cs.r) WHERE r IN (old keys)` | The orphan count is more than zero (not expected) |
-| SET NULL | `UPDATE cs SET r = NULL WHERE r IN (old keys)` | The orphan count is more than zero (not expected) |
-| SET DEFAULT | `UPDATE cs SET r = <default> WHERE r IN (old keys)` | The orphan count is more than zero: the default is not a parent key |
+| CASCADE on DELETE | `DELETE FROM cs WHERE rows` | The orphan count is more than zero (not expected) |
+| CASCADE on UPDATE | `UPDATE cs SET r = (SELECT e FROM ps AS v0 WHERE v0.k = cs.r) WHERE rows` | The orphan count is more than zero (not expected) |
+| SET NULL | `UPDATE cs SET r = NULL WHERE rows` | The orphan count is more than zero (not expected) |
+| SET DEFAULT | `UPDATE cs SET r = <default> WHERE rows` | The orphan count is more than zero: the default is not a parent key |
+
+For CASCADE on UPDATE, a constant `e` is written as it is, without the
+subquery. In PostgreSQL, the subquery gives the type `text` to a string
+literal, and `text` does not go into a `date` column.
 
 The orphan count comes after the test statement:
 `SELECT count(*) FROM cs WHERE r IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ps WHERE ps.k = cs.r)`.
@@ -194,7 +227,7 @@ For a key of two columns, a child row is an orphan only when all its key
 columns are NOT NULL (MATCH SIMPLE).
 
 The RESTRICT count comes before the model changes a row:
-`SELECT count(*) FROM cs WHERE r IN (old keys)`.
+`SELECT count(*) FROM cs WHERE rows`.
 
 A test statement on the child (`INSERT INTO c ...` or `UPDATE c SET r = ...`)
 runs on the shadow child too. The real statement must fail when the orphan
@@ -223,9 +256,11 @@ row. NO ACTION permits this. RESTRICT does not.
 
 FKEY takes a SELECT on one table with a WHERE clause, like DQE and LATERAL:
 `SELECT ... FROM t [AS a] WHERE p`. It reads the tables, the columns and
-the declared types from the instantiation context. LATERAL already has
-this code (`tables_of` in `lateral.rs`). FKEY moves it into a module that
-both oracles use.
+the declared types from the instantiation context, with the code that
+LATERAL also uses (`tables_of` in `schema.rs`). FKEY does not use a table
+when a column has no declared type, or when a column has the name of a
+child column (`r0`, `r1`, `n0`). It does not use a predicate that names a
+system column (rule 9).
 
 The generator makes these choices with the random generator of the
 mutator:
@@ -234,33 +269,58 @@ mutator:
   columns are necessary because the predicate can name any of them.
 - The parent key: one column, or two columns, of a key type (see the
   next section). It is a PRIMARY KEY or a UNIQUE constraint.
-- The parent rows: `INSERT INTO fkNp SELECT ... FROM t WHERE k IS NOT NULL
+- The parent rows: `INSERT INTO fkNps SELECT ... FROM t WHERE k IS NOT NULL
   LIMIT 50 ON CONFLICT DO NOTHING`. Each key value of `t` gets one parent
-  row.
+  row. With a UNIQUE key, the filter is sometimes `TRUE`, so parent rows
+  with a NULL key stay.
+- The extra rows, in three scenarios of four: three parent rows with
+  fixed key values (`1`, `'a'`, `'2020-01-01'`, a UUID, and more, one list
+  for each key type) or literals of the test case, and four child rows. Two
+  children have the first key, one child has the second key, and one child
+  has a NULL key. The other columns of an extra row are NULL or their
+  default. Many test cases have empty tables, and without these rows the
+  test statement then changes no row. A fourth fixed key value, the fresh
+  key, is in no extra row.
 - The child key: the same declared type as the parent key, with the type
   modifiers. A key of two columns can name the parent columns in another
-  order. PostgreSQL mode does not make that FK, because tursopg refuses
-  it.
-- The child payload: one or two columns. Their names (`r0`, `n0`) are not
-  names of parent columns, so the predicate cannot read them in a
-  subquery.
+  order than the table. The UNIQUE constraint and the FK then use the
+  same order.
+- The child payload: one column `n0`, or none. The names of the child
+  columns (`r0`, `r1`, `n0`) are not names of parent columns, so the
+  predicate cannot read them in a subquery.
 - The child rows: from `t` itself (each parent key gets children) or from
-  another table with a column of the same declared type. The filter
-  `r IS NULL OR r IN (SELECT k FROM fkNp)` makes the start state valid.
-  A parent key can have several children, and a child key can be NULL.
+  another table with a column of the same key type. The filter
+  `r IS NULL OR EXISTS (SELECT 1 FROM fkNps WHERE fkNps.k = r)` makes the
+  start state valid. A parent key can have several children, and a child
+  key can be NULL.
 - The actions: ON DELETE and ON UPDATE, each one of NO ACTION, RESTRICT,
-  CASCADE, SET NULL and SET DEFAULT. SET DEFAULT gets a DEFAULT clause
-  with a value from the context, or a parent key. Without a DEFAULT
-  clause, the default is NULL.
+  CASCADE, SET NULL and SET DEFAULT. If the test case has a literal of
+  the key type, half of the scenarios give the child key a DEFAULT clause
+  with this literal. Without a DEFAULT clause, the default is NULL. In
+  PostgreSQL mode, a key of type `date`, `time`, `timestamp` or
+  `timestamptz` gets only NO ACTION and RESTRICT. tursopg fails every
+  other action on such a key (finding 25).
+- `ON ... NO ACTION` written out, or left to the default. The parent key
+  and the FK as column constraints or as table constraints. The parent
+  columns named in the FK, or left out with a PRIMARY KEY.
 - An index on the child key, or no index.
+- The WHERE clause of the test statement: `p`, or with extra rows, also
+  `a.k = <key of an extra row>` or `(p) OR a.k = <key of an extra row>`.
+  The predicate `p` seldom selects an extra row, because its other columns
+  are NULL.
 - The test statement, one of:
   - `DELETE FROM fkNp AS a WHERE p`
-  - `UPDATE fkNp AS a SET k = e WHERE p`, where `e` is another column of
-    the same type, the key itself, NULL (UNIQUE key only), or a literal
-    of the context
-  - `INSERT INTO fkNc SELECT ... FROM t AS a WHERE p`
-  - `UPDATE fkNc AS a SET r = e WHERE p'`, with a predicate `p'` on the
-    child
+  - `UPDATE fkNp AS a SET k = e WHERE p`. The new key `e` is another
+    column of the same type, the key itself, or the key plus or minus one.
+    It can also be NULL (UNIQUE key only), the fresh key, the key of an
+    extra row, or a literal of the test case. Sometimes the SET clause
+    also sets a column that is not a key, or only such a column.
+  - `INSERT INTO fkNc (r0) SELECT ... FROM t AS a WHERE p`
+  - `INSERT INTO fkNc (r0) VALUES ...` with keys of extra rows, the fresh
+    key and NULL
+  - `UPDATE fkNc AS fkNa SET r0 = e WHERE f`, with a filter `f` on the
+    child: `TRUE`, `r0 IS NULL`, `r0 IS NOT NULL`, or the children of the
+    parents that `p` selects
 
 The alias `a` is the table name or the alias of the oracle SELECT. Thus
 the predicate keeps its names. A subquery in the predicate reads `t`, which
@@ -304,6 +364,16 @@ campaign uses a lower count, for example 3.
    real statement. Thus an error that the data causes (a unique violation,
    a NOT NULL child key with SET NULL, a division by zero in `p`) occurs
    in block 1 too, and the verdict is Error.
+9. System columns. In PostgreSQL, the FK check locks the parent row, and
+   the lock writes `xmax`. Thus `xmax` of a real parent row and of its
+   shadow row are different. FKEY does not use a predicate that names
+   `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`.
+10. A failed setup statement. An INSERT into the shadow parent can fail on
+    an error that is not an FK error. An example is a domain whose
+    default fails its own CHECK. The shadow child then gets rows without
+    a parent, and the copy of these rows into the real child must fail.
+    The setup counts are then different, but turso is correct. Thus the
+    verdict is Error, not Fail, when block 0 holds such an error.
 
 ## Twin runs
 
@@ -332,7 +402,12 @@ The harness gets two variables:
   statement for this.
 - `SQLRIGHT_DIALECT=sqlite` opens the database with
   `turso_sqlite::SqliteDialect` and runs the statements on a
-  `turso_core::Connection`.
+  `turso_core::Connection`. This database has no custom types: the SQLite
+  frontend does not open a database with the custom types flag.
+
+`sqlright run`, `replay` and `minimize` set `SQLRIGHT_FOREIGN_KEYS=1` for
+FKEY only. `SQLRIGHT_DIALECT` goes from the environment of `sqlright` to
+the mutator, which makes the forms for the mode, and to the harness.
 
 Both modes split the test case with `turso_pg::split_statements`, because
 the test cases are PostgreSQL syntax. The prototype split the SQLite input
@@ -349,11 +424,12 @@ with an alias, `IS DISTINCT FROM`, `NOT EXISTS`, and scalar subqueries in
 `SET`. The example and the model cases of this document gave the same
 result in both frontends.
 
-In SQLite mode, many seeds fail, because they use PostgreSQL types,
-casts and functions that SQLite does not have. The oracle needs only the
-base table `t` and its rows. A filter script runs each seed with the
-SQLite harness and keeps the seeds whose `CREATE TABLE` and `INSERT`
-statements succeed.
+In SQLite mode, many statements of the seeds fail, because they use
+PostgreSQL types, casts and functions that SQLite does not have. The
+oracle needs only the base table `t` and its rows. `sqlright seeds` with
+`SQLRIGHT_DIALECT=sqlite` runs the seeds on the SQLite frontend and keeps
+the statements that it accepts. From the two corpora, it makes 3,605 seed
+files.
 
 ### Rules that differ
 
@@ -422,9 +498,78 @@ and ON UPDATE RESTRICT with a key that moves. The verdict was Pass in each
 frontend. The SET DEFAULT case showed finding 27: tursopg gives the SQLite
 error text when the DELETE removes two or more parent rows.
 
+## Validation
+
+A bug in the model or in the generator gives a false Fail. To find these
+bugs, the FKEY test cases also ran on two reference databases:
+PostgreSQL 16.15 for PostgreSQL mode, and SQLite 3.53.1 for SQLite mode.
+A small Python harness runs each statement on the reference database and
+prints the output format of the turso harness. `sqlright replay` then
+gives the verdict. A Fail on a reference database is a bug in FKEY.
+
+The last sample used 150 random seeds of each mode. `sqlright mutate
+--oracle FKEY --selects 3 --count 30` made the test cases. The table
+gives the verdict of each test case:
+
+| Mode | Test cases | Database | Pass | Error | Fail |
+|---|---|---|---|---|---|
+| PostgreSQL | 1,615 | tursopg | 1,167 | 448 | 0 |
+| PostgreSQL | 1,615 | PostgreSQL 16.15 | 1,085 | 530 | 0 |
+| SQLite | 2,530 | turso SQLite frontend | 2,302 | 228 | 0 |
+| SQLite | 2,530 | SQLite 3.53.1 | 2,308 | 222 | 0 |
+
+Most Error verdicts come from the seeds. On tursopg, the Error test cases
+have 1,244 oracle SELECTs that were not compared. The first error of 418
+of them is `no such table`: the base table of the seed does not exist.
+Other first errors are `no schema has been selected to create in` (150)
+and `permission denied for schema public` (67): the seed changes the
+search path or the role, and FKEY cannot make its tables. 80 come from a
+tursopg problem: a column DEFAULT that calls `nextval` on a sequence that
+does not exist (finding 28 in `turso-bugs.md`). On the turso SQLite
+frontend, the first error of 460 of the 607 SELECTs that were not
+compared is `no such table`.
+
+In PostgreSQL mode, 84 test cases are Pass on tursopg and Error on
+PostgreSQL: PostgreSQL refuses a statement that tursopg accepts. In
+SQLite mode, the six test cases that are Error only on turso come from
+one seed: turso refuses a generated column that names itself at CREATE
+TABLE, and SQLite refuses it only at INSERT.
+
+The test statements of the Pass test cases had these results (one line
+for each oracle SELECT):
+
+| Result | PostgreSQL mode | SQLite mode |
+|---|---|---|
+| An FK error | 448 (14%) | 879 (13%) |
+| Child rows changed | 480 (15%) | 1,249 (19%) |
+| Only parent rows changed | 100 (3%) | 210 (3%) |
+| No change | 1,082 (33%) | 2,591 (40%) |
+| Not compared (Error) | 1,193 (36%) | 1,609 (25%) |
+| Total | 3,303 | 6,538 |
+
+The samples caused these changes in FKEY:
+
+- The extra rows with fixed keys. Before them, most test statements
+  changed no row, because many test cases have empty tables.
+- A key literal obeys the length limit of a `varchar(n)` key and the
+  range of a `smallint` or `int` key.
+- A failed setup statement that is not an FK error gives Error, not
+  Fail (rule 10). The cause was a domain whose default fails its own
+  CHECK, and a domain over an enum (turso issue #13395).
+- A predicate that reads `xmax` is not used (rule 9).
+- An array of a type with parameters, for example `VARCHAR(3)[]`, is not
+  a key. Before the fix, FKEY used it as a `varchar` key, and the setup
+  failed.
+
+In an earlier sample, 34 Fail verdicts on PostgreSQL came from a bug of
+the Python harness: it printed a `bytea` value in another format than the
+turso harness.
+
 ## Implementation plan
 
 ### Phase 1: the oracle with one FK
+
+Done, with the exception of twin runs (phase 2).
 
 1. In the harness, add `SQLRIGHT_FOREIGN_KEYS` and `SQLRIGHT_DIALECT`.
 2. Move `tables_of`, `Column` and `group_of` from `lateral.rs` to a shared
@@ -445,8 +590,9 @@ error text when the DELETE removes two or more parent rows.
 ### Phase 2: more scenarios
 
 - Twin runs
-- Keys of two columns and the column order
-- Test statements on the child
+- Keys of two columns (done) and a key in another column order than its
+  UNIQUE constraint
+- Test statements on the child (done)
 - `ALTER TABLE ... ADD FOREIGN KEY` (PostgreSQL mode)
 - `INSERT ... ON CONFLICT DO UPDATE` that changes a parent key
 
@@ -458,6 +604,32 @@ error text when the DELETE removes two or more parent rows.
   `checks_restrict_before_actions`
 - Deferred FKs (SQLite mode)
 
+## Changes in the implementation
+
+The code differs from the first design (commit 3866a6b) in these points:
+
+- Form 0 fills the shadow pair first, and then copies the shadow rows
+  into the real pair. The first design filled the real pair first. With
+  the new order, a row that turso refuses in the real pair shows in the
+  `setup` counts, and the verdict is Fail.
+- The model finds the child rows of the changed parents with `EXISTS`,
+  not with `IN (old keys)`. `IN` cannot compare keys of two columns in
+  both frontends, and `IN` with a NULL is not false.
+- For CASCADE on UPDATE, a constant new key goes into the model statement
+  without the subquery. In PostgreSQL, the subquery gives the type `text`
+  to a string literal.
+- Each state row has an `IS NULL` flag for each column, also for the key
+  columns.
+- The extra rows, the fresh key, the key predicates and the
+  `INSERT ... VALUES` test statement are new. Without them, most test
+  statements changed no row.
+- In PostgreSQL mode, a key of type `date`, `time`, `timestamp` or
+  `timestamptz` gets only NO ACTION and RESTRICT (finding 25).
+- Rules 9 and 10 of "Rules against false reports" are new.
+- The SQLite frontend opens its database without the custom types flag.
+- Keys of two columns and test statements on the child are in phase 1.
+  The first design put them in phase 2.
+
 ## Open decisions
 
 1. FK enforcement for the other oracles. With `SQLRIGHT_FOREIGN_KEYS=1`
@@ -466,4 +638,4 @@ error text when the DELETE removes two or more parent rows.
    and finding 25 makes many statements fail.
 2. The SQLite frontend through SQLRight (this design), through the turso
    differential fuzzer, or both.
-3. Issues for findings 25, 26 and 27.
+3. Issues for findings 25 to 29.

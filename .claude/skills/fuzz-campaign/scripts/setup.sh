@@ -18,4 +18,12 @@ mkdir -p work/seeds
 for f in work/seeds-pg/*; do cp "$f" "work/seeds/pg_$(basename "$f")"; done
 for f in work/seeds-turso/*; do cp "$f" "work/seeds/turso_$(basename "$f")"; done
 echo "seeds: $(ls work/seeds | wc -l) files in work/seeds"
+# The seeds of FKEY on the SQLite frontend: the statements it accepts.
+rm -rf work/seeds-sqlite-pg work/seeds-sqlite-turso work/seeds-sqlite
+SQLRIGHT_DIALECT=sqlite target/release/sqlright seeds --from corpus/postgres/inputs --out work/seeds-sqlite-pg --harness "$H"
+SQLRIGHT_DIALECT=sqlite target/release/sqlright seeds --from turso/postgres/conformance/pg-sqltests --out work/seeds-sqlite-turso --harness "$H"
+mkdir -p work/seeds-sqlite
+for f in work/seeds-sqlite-pg/*; do cp "$f" "work/seeds-sqlite/pg_$(basename "$f")"; done
+for f in work/seeds-sqlite-turso/*; do cp "$f" "work/seeds-sqlite/turso_$(basename "$f")"; done
+echo "seeds for SQLite mode: $(ls work/seeds-sqlite | wc -l) files in work/seeds-sqlite"
 echo "setup done"

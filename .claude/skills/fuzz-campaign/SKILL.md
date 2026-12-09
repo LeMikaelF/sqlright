@@ -40,14 +40,21 @@ Run `scripts/setup.sh` from the repository root, or do its steps by hand:
 
 ## 2. Start the campaign
 
-There are six oracles: NOREC, TLP, INDEX (from SQLRight) and EET, DQE,
-LATERAL (from SQLancer). The oracle table in `AGENTS.md` says what each
+There are seven oracles: NOREC, TLP, INDEX, FKEY (from SQLRight) and EET,
+DQE, LATERAL (from SQLancer). The oracle table in `AGENTS.md` says what each
 one compares. Start one afl-fuzz instance per oracle, three at a time on
 the 4 cores, and keep one core for replays and triage. Pick the three
 oracles that ran the least against the turso commit of the submodule
-(`docs/turso-bugs.md` has the campaign log). When all six must run in
-one campaign, start three for the first half of the time and the other
-three for the second half.
+(`docs/turso-bugs.md` has the campaign log). When all seven must run in
+one campaign, split the time into parts of three instances each.
+
+FKEY runs on tursopg and on the SQLite frontend of turso. For the SQLite
+frontend, start a second instance with its own seeds (`setup.sh` makes
+them) and a name that starts with the campaign name:
+
+```bash
+SQLRIGHT_DIALECT=sqlite SQLRIGHT_SEEDS=$PWD/work/seeds-sqlite .claude/skills/fuzz-campaign/scripts/launch.sh camp-sqlite 43200 FKEY
+```
 
 The sandbox tool kills a background command after 2 hours, so start each
 instance detached from the shell. `scripts/launch.sh` does this:
