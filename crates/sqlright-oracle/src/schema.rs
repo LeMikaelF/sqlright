@@ -122,17 +122,22 @@ pub(crate) fn survives_json(type_name: &str) -> bool {
 }
 
 /// The type name without parameters, in lowercase with single spaces:
-/// `NUMERIC(10, 2)` gives `numeric`.
+/// `NUMERIC(10, 2)` gives `numeric`. An array keeps its brackets:
+/// `VARCHAR(3)[]` gives `varchar[]`, which is not the type `varchar`.
 pub(crate) fn base_type_name(typename: &str) -> String {
-    let no_params = match typename.find('(') {
-        Some(pos) => &typename[..pos],
-        None => typename,
+    let (no_params, after_params) = match typename.find('(') {
+        Some(pos) => typename.split_at(pos),
+        None => (typename, ""),
     };
-    no_params
+    let mut name = no_params
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    if after_params.contains('[') {
+        name.push_str("[]");
+    }
+    name
 }
 
 #[cfg(test)]
@@ -150,6 +155,15 @@ mod tests {
         assert!(!survives_json("numeric"));
         assert!(!survives_json("char"));
         assert!(!survives_json("uuid"));
+    }
+
+    #[test]
+    fn an_array_of_a_type_with_parameters_is_not_the_type() {
+        assert_eq!(base_type_name("VARCHAR ( 3 ) [ ]"), "varchar[]");
+        assert_eq!(base_type_name("NUMERIC(10, 2)[]"), "numeric[]");
+        let c = column_of("c4", "VARCHAR ( 3 ) [ ]");
+        assert_eq!(c.group, Group::Other);
+        assert!(!c.selectable);
     }
 
     #[test]
