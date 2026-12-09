@@ -775,6 +775,62 @@ c868177.
 
 Issue: not filed yet.
 
+## 28. A DEFAULT that calls nextval on a missing sequence breaks reads of the column
+
+```sql
+CREATE TABLE t1 (a bigint DEFAULT nextval('no_such_seq'), b text);
+INSERT INTO t1 (a, b) VALUES (1, 'x');
+SELECT a FROM t1;
+SELECT b FROM t1;
+```
+
+```text
+ERROR:  sequence "public.no_such_seq" does not exist
+x
+```
+
+PostgreSQL 16 refuses the CREATE TABLE: `relation "no_such_seq" does not
+exist`. tursopg accepts it, and the INSERT with a value for `a` succeeds.
+Then each statement that reads `a` fails: `SELECT a`, `SELECT *` and
+`SELECT t1.*`. `SELECT b` succeeds. A read of a column does not use its
+default, so the SELECT must not fail. A DROP SEQUENCE cannot make this
+state: tursopg refuses to drop a sequence that a DEFAULT uses (turso
+issue #11569 is about this).
+
+Found by: the FKEY validation sample (`docs/fk-oracle.md`). The seed
+`turso_schema_036` has a DEFAULT on `dc_outside.a_id_seq`, which it does
+not create. FKEY copies the rows of the table, so 80 oracle SELECTs were
+not compared. turso c868177.
+
+Issue: not filed yet.
+
+## 29. A domain CHECK on an unknown column makes CREATE TABLE report a corrupt database
+
+```sql
+CREATE DOMAIN d AS int CHECK (x > 0);
+CREATE TABLE t1 (a int, b d);
+INSERT INTO t1 VALUES (1, 2);
+```
+
+```text
+ERROR:  Corrupt database: malformed database schema (t1) - no such column: x
+ERROR:  no such table: t1
+```
+
+PostgreSQL 16 refuses the CREATE DOMAIN: `column "x" does not exist`. In
+a domain CHECK, PostgreSQL permits only `VALUE`. tursopg accepts the
+domain. Then the CREATE TABLE fails with a message about a corrupt
+database. The database is not corrupt: other tables work after the error.
+Turso issue #11441 has the same cause: tursopg does not examine the CHECK
+expression at CREATE DOMAIN. In that issue, the CHECK names a column that
+the table has, and the CHECK tests that column. This finding is a new
+result of the same cause.
+
+Found by: the triage of the FKEY validation sample. turso c868177.
+
+Issue: not filed yet. It is a variant of #11441, so it goes as a comment
+there.
+
 ## The 12-hour campaign of 2026-11-05: findings and issues
 
 Three `afl-fuzz` instances (NoREC, TLP, INDEX) for 12 hours, turso commit
