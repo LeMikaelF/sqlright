@@ -13,13 +13,21 @@
 //! - `sqlright-harness-tursopg --replay <file>`: print the output to stdout.
 //! - no arguments: AFL++ persistent mode. The output goes to the file named
 //!   by `SQLRIGHT_OUTPUT` (the custom mutator reads it after each run).
+//!
+//! Variables:
+//! - `SQLRIGHT_DIALECT=sqlite`: run the statements on the SQLite frontend of
+//!   turso, not on tursopg. The test cases are PostgreSQL syntax, so both
+//!   frontends split them with the PostgreSQL splitter.
+//! - `SQLRIGHT_FOREIGN_KEYS=1`: turn foreign key enforcement on. It is off
+//!   by default in both frontends, and tursopg has no SQL statement for it.
+//!   The FKEY oracle needs it.
+//! - `SQLRIGHT_STMT_TIMEOUT_MS`: the time limit of one statement.
 
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use turso_core::{DatabaseOpts, OpenFlags, Value};
-use turso_pg::Connection;
+use turso_core::{DatabaseOpts, OpenFlags, OpenOptions, Value};
 
 /// The line that separates runs. Must match `sqlright_oracle::result::RUN_MARKER`.
 const RUN_MARKER: &str = "-- SQLRIGHT RUN";
@@ -95,24 +103,18 @@ fn split_runs(text: &str) -> Vec<String> {
     runs
 }
 
-fn open_memory_database() -> turso_pg::Result<(Arc<dyn turso_core::IO>, Arc<turso_core::Database>)> {
-    let opts = DatabaseOpts::new().with_views(true).with_custom_types(true).with_index_method(true).with_autovacuum(true);
-    turso_pg::open_database(":memory:", None, OpenFlags::default(), opts)
+/// A connection to a fresh in-memory database of one frontend.
+enum Session {
+    Postgres(turso_pg::Connection),
+    Sqlite(Arc<turso_core::Connection>),
 }
 
 /// Run the statements of one run, in order. An error does not stop the run.
 fn run_statements(sql: &str, out: &mut Vec<u8>) {
-    let (_io, db) = match open_memory_database() {
+    let (_io, session) = match open_session() {
         Ok(v) => v,
-        Err(e) => {
-            let _ = writeln!(out, "ERROR:  cannot open the database: {e}");
-            return;
-        }
-    };
-    let conn = match Connection::connect(&db) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = writeln!(out, "ERROR:  cannot connect: {e}");
+        Err(message) => {
+            let _ = writeln!(out, "ERROR:  {message}");
             return;
         }
     };
@@ -121,41 +123,109 @@ fn run_statements(sql: &str, out: &mut Vec<u8>) {
         if stmt.trim().is_empty() {
             continue;
         }
-        run_one(&conn, &stmt, out);
+        run_one(&session, &stmt, out);
     }
-    let _ = conn.close();
+    let _ = match &session {
+        Session::Postgres(conn) => conn.close().map_err(|e| e.message.clone()),
+        Session::Sqlite(conn) => conn.close().map_err(|e| e.to_string()),
+    };
+}
+
+/// Open a fresh database and connect to it. The IO must live as long as
+/// the connection.
+fn open_session() -> Result<(Arc<dyn turso_core::IO>, Session), String> {
+    let (io, session) = if use_sqlite() {
+        let io: Arc<dyn turso_core::IO> = Arc::new(turso_core::MemoryIO::new());
+        let options = OpenOptions::new(Arc::new(turso_sqlite::SqliteDialect)).db_opts(database_opts(true));
+        let db = turso_core::Database::open(io.clone(), ":memory:", options).map_err(|e| format!("cannot open the database: {e}"))?;
+        let conn = db.connect(turso_core::ConnectOpts::new(turso_core::SessionRole::Superuser)).map_err(|e| format!("cannot connect: {e}"))?;
+        (io, Session::Sqlite(conn))
+    } else {
+        let (io, db) = turso_pg::open_database(":memory:", None, OpenFlags::default(), database_opts(false)).map_err(|e| format!("cannot open the database: {e}"))?;
+        let conn = turso_pg::Connection::connect(&db).map_err(|e| format!("cannot connect: {e}"))?;
+        (io, Session::Postgres(conn))
+    };
+    let core = match &session {
+        Session::Postgres(conn) => conn.inner(),
+        Session::Sqlite(conn) => conn,
+    };
+    core.set_foreign_keys_enabled(foreign_keys());
+    Ok((io, session))
+}
+
+/// The experimental features that the test cases use. Custom types exist
+/// only in tursopg: the SQLite frontend does not open a database with the
+/// custom types flag.
+fn database_opts(sqlite: bool) -> DatabaseOpts {
+    DatabaseOpts::new().with_views(true).with_custom_types(!sqlite).with_index_method(true).with_autovacuum(true)
 }
 
 /// Run one statement and append its rows or its error. A result marker
 /// (`SELECT 'BEGIN VERI n'`) is printed without running it: inside an
 /// aborted transaction the SELECT would fail and the marker would be lost.
-fn run_one(conn: &Connection, sql: &str, out: &mut Vec<u8>) {
+fn run_one(session: &Session, sql: &str, out: &mut Vec<u8>) {
     if let Some(marker) = result_marker(sql) {
         let _ = writeln!(out, "{marker} ");
         return;
     }
-    match conn.query(sql) {
-        Ok(Some(mut stmt)) => {
-            stmt.set_query_timeout_override(Some(Some(statement_timeout())));
-            let num_columns = stmt.num_columns();
-            let result = stmt.run_with_row_callback(|row| {
-                if num_columns > 0 {
-                    for value in row.get_values() {
-                        if !matches!(value, Value::Null) {
-                            let _ = write!(out, "{value} ");
-                        }
-                    }
-                    out.push(b'\n');
-                }
-                Ok(())
-            });
-            if let Err(e) = result {
-                write_error(out, &e);
+    let error = match session {
+        Session::Postgres(conn) => match conn.query(sql) {
+            Ok(Some(mut stmt)) => {
+                stmt.set_query_timeout_override(Some(Some(statement_timeout())));
+                let num_columns = stmt.num_columns();
+                stmt.run_with_row_callback(|row| {
+                    write_row(out, num_columns, row.get_values());
+                    Ok(())
+                })
+                .err()
+                .map(|e| e.message.clone())
             }
-        }
-        Ok(None) => {}
-        Err(e) => write_error(out, &e),
+            Ok(None) => None,
+            Err(e) => Some(e.message.clone()),
+        },
+        Session::Sqlite(conn) => match conn.query(sql) {
+            Ok(Some(mut stmt)) => {
+                stmt.set_query_timeout_override(Some(Some(statement_timeout())));
+                let num_columns = stmt.num_columns();
+                stmt.run_with_row_callback(|row| {
+                    write_row(out, num_columns, row.get_values());
+                    Ok(())
+                })
+                .err()
+                .map(|e| e.to_string())
+            }
+            Ok(None) => None,
+            Err(e) => Some(e.to_string()),
+        },
+    };
+    if let Some(message) = error {
+        write_error(out, &message);
     }
+}
+
+/// One output line: the values that are not NULL, each one with a space.
+fn write_row<'a>(out: &mut Vec<u8>, num_columns: usize, values: impl Iterator<Item = &'a Value>) {
+    if num_columns == 0 {
+        return;
+    }
+    for value in values {
+        if !matches!(value, Value::Null) {
+            let _ = write!(out, "{value} ");
+        }
+    }
+    out.push(b'\n');
+}
+
+/// True when `SQLRIGHT_DIALECT=sqlite`.
+fn use_sqlite() -> bool {
+    static SQLITE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SQLITE.get_or_init(|| std::env::var("SQLRIGHT_DIALECT").map(|v| v.eq_ignore_ascii_case("sqlite")).unwrap_or(false))
+}
+
+/// True when `SQLRIGHT_FOREIGN_KEYS=1`.
+fn foreign_keys() -> bool {
+    static FOREIGN_KEYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOREIGN_KEYS.get_or_init(|| std::env::var("SQLRIGHT_FOREIGN_KEYS").map(|v| v == "1").unwrap_or(false))
 }
 
 /// The time limit of one statement. A multi-run test case runs many
@@ -184,8 +254,8 @@ fn result_marker(sql: &str) -> Option<&str> {
     is_marker.then_some(inner)
 }
 
-fn write_error(out: &mut Vec<u8>, error: &turso_pg::Error) {
+fn write_error(out: &mut Vec<u8>, message: &str) {
     // Errors never contain a newline so that one line is one result row.
-    let message = error.message.replace('\n', " ");
+    let message = message.replace('\n', " ");
     let _ = writeln!(out, "ERROR:  {message}");
 }

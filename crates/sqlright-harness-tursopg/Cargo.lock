@@ -1675,6 +1675,7 @@ dependencies = [
  "afl",
  "turso_core",
  "turso_pg",
+ "turso_sqlite",
 ]
 
 [[package]]

@@ -18,6 +18,7 @@ path = "src/main.rs"
 afl = "0.18.2"
 turso_pg = { path = "../../turso/postgres/frontend" }
 turso_core = { path = "../../turso/core", features = ["conn_raw_api"] }
+turso_sqlite = { path = "../../turso/sqlite/frontend" }
 
 [profile.release]
 opt-level = 3
