@@ -671,6 +671,110 @@ Found by: the NoREC instance of the 2026-11-05 campaign, as 5 AFL++ hangs
 
 Issue: https://github.com/tursodatabase/turso/issues/11459
 
+## 25. FK actions fail on a date, time or timestamp key
+
+With foreign key (FK) enforcement on, tursopg cannot do an FK action on a
+parent key of type `date`, `time`, `timestamp` or `timestamptz`. The
+statement fails with an error that holds the stored value of the key:
+
+```sql
+CREATE TABLE p (k date PRIMARY KEY);
+CREATE TABLE c (r date REFERENCES p (k) ON DELETE SET NULL, n int);
+INSERT INTO p VALUES ('2020-01-01');
+INSERT INTO c VALUES ('2020-01-01', 1);
+DELETE FROM p WHERE k = '2020-01-01';
+```
+
+```text
+ERROR:  invalid input syntax for type date: "7305"
+```
+
+PostgreSQL 16 deletes the parent row and sets `c.r` to NULL. The SQLite
+frontend of turso does the same.
+
+| Key type | Error |
+|---|---|
+| `date` | `invalid input syntax for type date: "7305"` |
+| `time` | `invalid input syntax for type time: "36000000000"` |
+| `timestamp`, `timestamptz` | `date/time field value out of range: "631188000000000"` |
+
+ON DELETE CASCADE, ON DELETE SET NULL and ON UPDATE CASCADE fail in the
+same way. NO ACTION gives the correct FK error. Keys of type `int`, `text`,
+`varchar`, `numeric`, `float8`, `bool`, `interval`, `uuid`, `bytea` and
+`jsonb` work. The number in the message is the stored form of the old key
+(days or microseconds since 2000-01-01). The action statement
+(`generate_fk_action_stmt` in `core/translate/fkeys.rs`) gets the old key
+as a parameter. The error shows that this stored form goes to the input
+function of the type.
+
+The harness cannot run this reproducer. It keeps FK enforcement off, and
+tursopg has no SQL statement that turns it on. Run the reproducer on a
+connection with `set_foreign_keys_enabled(true)`. The FKEY design
+(`docs/fk-oracle.md`) adds `SQLRIGHT_FOREIGN_KEYS=1` to the harness for
+this.
+
+Related: #11364 (a child key of another custom type) and #12158 (tursopg
+does no FK action while FK enforcement is off).
+
+Found by: a hand-made FKEY test case (`docs/fk-oracle.md`), turso c868177.
+
+Issue: not filed yet.
+
+## 26. Crash: UNIQUE with a system column and another column
+
+```sql
+CREATE TABLE v0 (c1 int, c2 int, UNIQUE (c1, xmin));
+```
+
+```text
+thread 'main' panicked at postgres/frontend/classes.rs:1393:26:
+constraint columns exist
+```
+
+`UNIQUE (xmin, c1)` panics too. With one column, `UNIQUE (xmin)` gives an
+error (`Column xmin not found in table ...`). `PRIMARY KEY (c1, ctid)`
+gives an error too. PostgreSQL 16 refuses the statement: `data type xid has
+no default operator class for access method "btree"`.
+`constraint_index_name` (`postgres/frontend/classes.rs`) expects each
+column of a UNIQUE constraint in the table, and the system column is not
+there.
+
+Found by: the NoREC instance of the 5-minute check after the update to
+c868177, as an AFL++ crash.
+
+Issue: not filed yet.
+
+## 27. ON DELETE SET DEFAULT gives the SQLite error text
+
+```sql
+CREATE TABLE p (k int PRIMARY KEY);
+CREATE TABLE c (r int DEFAULT 99 REFERENCES p (k) ON DELETE SET DEFAULT, n int);
+INSERT INTO p VALUES (1), (2), (3);
+INSERT INTO c VALUES (1, 1), (2, 2);
+DELETE FROM p WHERE k <= 2;
+```
+
+```text
+ERROR:  FOREIGN KEY constraint failed
+```
+
+The error is correct, because the default 99 is not a parent key. But the
+text is the SQLite text. When the DELETE removes one parent row, tursopg
+gives the PostgreSQL text. PostgreSQL 16 gives this text for the
+reproducer:
+
+```text
+ERROR:  insert or update on table "c" violates foreign key constraint "c_r_fkey"
+DETAIL:  Key (r)=(99) is not present in table "p".
+```
+
+The reproducer needs FK enforcement on, as finding 25 does.
+
+Found by: a model case of the FKEY design (`docs/fk-oracle.md`), turso
+c868177.
+
+Issue: not filed yet.
+
 ## The 12-hour campaign of 2026-11-05: findings and issues
 
 Three `afl-fuzz` instances (NoREC, TLP, INDEX) for 12 hours, turso commit
