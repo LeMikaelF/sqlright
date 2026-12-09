@@ -1627,7 +1627,9 @@ fn raw_blocks(output: &str) -> [Vec<Vec<String>>; FORM_COUNT] {
 /// says why. The rules are in `docs/fk-oracle.md`.
 fn judge(blocks: [&[String]; FORM_COUNT]) -> (OraCompRes, &'static str) {
     let [setup, model, test, after] = blocks;
-    if let Some(counts) = setup_counts(setup) {
+    // The lines of block 0 that must hold no error.
+    let mut checked_setup = setup;
+    if let Some((row, counts)) = setup_counts(setup) {
         if counts[0] != counts[1] || counts[2] != counts[3] {
             // When an INSERT into the shadow parent fails, for example on a
             // domain whose default fails its own CHECK, the shadow child
@@ -1647,8 +1649,14 @@ fn judge(blocks: [&[String]; FORM_COUNT]) -> (OraCompRes, &'static str) {
                 "an INSERT into the real pair failed: it has fewer rows than the shadow pair",
             );
         }
+        // The real pair gets its rows from the shadow pair. Thus equal
+        // counts show that the two pairs hold the same rows, also when a
+        // statement before the `setup` row failed. Usually this statement
+        // copies rows from a base table that the test case did not
+        // create. The pairs then hold only the extra rows.
+        checked_setup = &setup[row..];
     }
-    if [setup, model, after]
+    if [checked_setup, model, after]
         .iter()
         .any(|b| first_error(b).is_some())
     {
@@ -1714,16 +1722,17 @@ fn judge(blocks: [&[String]; FORM_COUNT]) -> (OraCompRes, &'static str) {
     }
 }
 
-/// The four counts of the `setup` row: the real parent, the shadow
-/// parent, the real child and the shadow child.
-fn setup_counts(lines: &[String]) -> Option<[i64; 4]> {
-    let line = lines.iter().find(|l| l.starts_with("setup "))?;
-    let values: Vec<i64> = line
+/// The position of the `setup` row in block 0, and the four counts of
+/// this row: the real parent, the shadow parent, the real child and the
+/// shadow child.
+fn setup_counts(lines: &[String]) -> Option<(usize, [i64; 4])> {
+    let row = lines.iter().position(|l| l.starts_with("setup "))?;
+    let values: Vec<i64> = lines[row]
         .split_whitespace()
         .skip(1)
         .filter_map(|v| v.parse().ok())
         .collect();
-    values.try_into().ok()
+    Some((row, values.try_into().ok()?))
 }
 
 fn first_error(lines: &[String]) -> Option<&str> {
@@ -2225,6 +2234,22 @@ mod tests {
             SETUP.replace("setup 3 3 4 4", "setup 3 3 0 4")
         );
         assert_eq!(verdict(&setup, MODEL, "", AFTER_PASS), OraCompRes::Error);
+    }
+
+    #[test]
+    fn a_failed_copy_from_a_base_table_is_compared() {
+        // The test case did not create its base table v0. The counts are
+        // equal, thus the two pairs hold the same rows.
+        let setup = format!("ERROR:  no such table: v0\nERROR:  no such table: v0\n{SETUP}");
+        assert_eq!(verdict(&setup, MODEL, "", AFTER_PASS), OraCompRes::Pass);
+        let after = AFTER_PASS.replace("c 20 1 0", "c 2021-01-01 20 0 0");
+        assert_eq!(verdict(&setup, MODEL, "", &after), OraCompRes::Fail);
+        // An error after the `setup` row is in a state SELECT.
+        let state = format!("{SETUP}\nERROR:  division by zero");
+        assert_eq!(verdict(&state, MODEL, "", AFTER_PASS), OraCompRes::Error);
+        // Without the `setup` row, the pairs can be missing.
+        let missing = "ERROR:  no such table: fk0p";
+        assert_eq!(verdict(missing, MODEL, "", AFTER_PASS), OraCompRes::Error);
     }
 
     #[test]

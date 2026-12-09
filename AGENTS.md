@@ -176,8 +176,11 @@ rows. Some test statements select these rows by their key. tursopg
 fails every FK action on a `date`, `time` or `timestamp` key (finding 25).
 Thus, in PostgreSQL mode, such keys get only NO ACTION and RESTRICT. FKEY
 reads its result blocks from the raw output, because it needs the error
-text. An error in the setup, the model or the last SELECT makes the
-verdict Error.
+text. An error in the model or the last SELECT makes the verdict Error.
+An error in the setup also makes the verdict Error. The exception is an
+error before the `setup` row when the two pairs have equal counts. Such
+an error usually comes from a base table that the test case did not
+create.
 
 ### SQLancer oracles that are not ported
 

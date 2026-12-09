@@ -163,11 +163,15 @@ Before these rules, FKEY reads the `setup` row of block 0. When the real
 pair and the shadow pair do not have the same numbers of rows, the
 verdict is Fail: turso refused a row that obeys the FK. There is one
 exception. When block 0 also holds an error that is not an FK error, the
-verdict is Error (rule 10 of "Rules against false reports").
+verdict is Error (rule 10 of "Rules against false reports"). When the
+counts are equal, an error before the `setup` row does not stop the
+comparison (also rule 10).
 
 The verdict is also Error in these cases:
 
-- Block 0, 1 or 3 holds an error.
+- Block 1 or 3 holds an error.
+- Block 0 holds an error after the `setup` row.
+- Block 0 holds an error and has no `setup` row.
 - The `model:ambiguous` count is more than zero.
 - A state has more than 2000 rows.
 
@@ -399,6 +403,12 @@ campaign uses a lower count, for example 3.
     a parent, and the copy of these rows into the real child must fail.
     The setup counts are then different, but turso is correct. Thus the
     verdict is Error, not Fail, when block 0 holds such an error.
+    When the counts are equal, the two pairs hold the same rows, because
+    the real pair gets its rows from the shadow pair. Then FKEY ignores
+    the errors before the `setup` row. Usually these errors come from the
+    copy from the base table: the mutator changes the `CREATE TABLE`
+    statements of the seed, and many of them fail. The base table then
+    does not exist, and the pairs hold only the extra rows.
 
 ## Twin runs
 
