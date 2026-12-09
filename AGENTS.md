@@ -155,8 +155,9 @@ FKEY tests the foreign key (FK) code. From the table of the oracle SELECT
 and the other tables of the test case, it makes two pairs of tables. Each
 pair has a parent and a child. The real pair has an FK. The shadow pair
 has the same columns and keys, but no FK. A test statement runs on the
-real pair: a DELETE or an UPDATE of the parent with the predicate `p`, or
-an INSERT or an UPDATE of the child. On the shadow pair, plain UPDATE and
+real pair: a DELETE or an UPDATE of the parent with the predicate `p`, an
+UPSERT (`INSERT ... ON CONFLICT DO UPDATE`) on the parent, or an INSERT
+or an UPDATE of the child. On the shadow pair, plain UPDATE and
 DELETE statements do the work of the FK action. Two counts tell if the
 real statement must fail. The four forms are the setup, the model, the
 test statement and the real rows after it. `docs/fk-oracle.md` gives the

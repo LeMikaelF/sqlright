@@ -223,7 +223,8 @@ struct Scenario {
     /// A key that no extra row has: a new key for an UPDATE, and a child
     /// key without a parent.
     fresh: Vec<String>,
-    /// The columns of the parent: all the columns of `table`.
+    /// The columns of the parent: all the columns of `table`, without
+    /// their sequences (see `Generator::parent_columns`).
     columns: Vec<Column>,
     keys: Vec<Key>,
     /// The parent key is the PRIMARY KEY, or else a UNIQUE constraint.
@@ -293,6 +294,14 @@ enum Test {
     DeleteParent,
     /// `UPDATE p AS a SET ... WHERE p`.
     UpdateParent(Vec<Assignment>),
+    /// `INSERT INTO p AS a (k, ...) VALUES (<row>) ON CONFLICT (k, ...) DO
+    /// UPDATE SET ...`: an UPDATE of the parent row whose key is `row`, or
+    /// an INSERT of a new parent row. turso compiles DO UPDATE with its own
+    /// copy of the UPDATE code.
+    UpsertParent {
+        row: Vec<String>,
+        sets: Vec<Assignment>,
+    },
     /// `INSERT INTO c (r0, ...) SELECT <values> FROM t [AS a] WHERE p`.
     InsertChild(Vec<String>),
     /// `INSERT INTO c (r0, ...) VALUES (...), ...`: keys of extra rows,
@@ -555,7 +564,7 @@ impl Generator<'_> {
             predicate,
             rows: Vec::new(),
             fresh: Vec::new(),
-            columns: base.columns.clone(),
+            columns: self.parent_columns(base),
             keys,
             primary_key,
             parent_column_constraint: one_column && self.rng.chance(1, 2),
@@ -574,6 +583,28 @@ impl Generator<'_> {
         scenario.predicate = self.test_predicate(&scenario);
         scenario.test = self.test(&scenario);
         Some(scenario)
+    }
+
+    /// The columns of the parent tables. In PostgreSQL, a `serial` column
+    /// gets its DEFAULT from a sequence of its own table. The setup adds
+    /// the extra rows to the shadow parent only, so the two sequences
+    /// differ, and an UPSERT that adds a row gets two different values.
+    /// Thus a `serial` column becomes the integer type of the same size.
+    fn parent_columns(&self, base: &Table) -> Vec<Column> {
+        let mut columns = base.columns.clone();
+        if self.dialect == Dialect::Postgres {
+            for column in &mut columns {
+                let integer = match column.declared_type.as_str() {
+                    "smallserial" | "serial2" => "smallint",
+                    "serial" | "serial4" => "int",
+                    "bigserial" | "serial8" => "bigint",
+                    _ => continue,
+                };
+                column.type_name = integer.to_string();
+                column.declared_type = integer.to_string();
+            }
+        }
+        columns
     }
 
     /// The keys of the extra rows, and the fresh key. One scenario in four
@@ -687,14 +718,44 @@ impl Generator<'_> {
 
     fn test(&mut self, s: &Scenario) -> Test {
         match self.rng.rand_int(20) {
-            0..=5 => Test::DeleteParent,
-            6..=13 => Test::UpdateParent(self.parent_assignments(s)),
+            0..=4 => Test::DeleteParent,
+            5..=10 => Test::UpdateParent(self.parent_assignments(s)),
+            11..=13 => Test::UpsertParent {
+                row: self.upsert_row(s),
+                sets: self.parent_assignments(s),
+            },
             14..=16 if !s.rows.is_empty() && self.rng.chance(1, 2) => {
                 Test::InsertRows(self.insert_rows(s))
             }
             14..=16 => Test::InsertChild(self.child_values(s)),
             _ => self.update_child(s),
         }
+    }
+
+    /// The key of the VALUES row of an UPSERT on the parent: the key of an
+    /// extra row, which conflicts with a parent row, or the fresh key or
+    /// a literal, which usually makes a new parent row. It is never NULL,
+    /// because a NULL key does not conflict, and a PRIMARY KEY refuses it.
+    fn upsert_row(&mut self, s: &Scenario) -> Vec<String> {
+        if !s.rows.is_empty() && self.rng.chance(2, 3) {
+            return self
+                .rng
+                .choose(&s.rows)
+                .cloned()
+                .expect("the scenario has extra rows");
+        }
+        s.keys
+            .iter()
+            .zip(&s.fresh)
+            .map(|(key, fresh)| {
+                if self.rng.chance(1, 2) {
+                    key.literal(self.ctx, self.rng)
+                        .unwrap_or_else(|| fresh.clone())
+                } else {
+                    fresh.clone()
+                }
+            })
+            .collect()
     }
 
     /// The rows of an INSERT into the child with VALUES: one to three
@@ -1233,7 +1294,7 @@ impl Scenario {
                 }
                 statements.extend(self.action_statement(self.on_delete, &rows, None));
             }
-            Test::UpdateParent(sets) => {
+            Test::UpdateParent(sets) | Test::UpsertParent { sets, .. } => {
                 if let Some(changed) = self.changed(sets) {
                     let rows = self.children_of_changed_parents(Some(&changed));
                     if self.on_update == FkAction::Restrict {
@@ -1271,12 +1332,28 @@ impl Scenario {
         }
     }
 
+    /// The condition on a parent row that the test statement changes: the
+    /// predicate, or the key of the VALUES row of an UPSERT.
+    fn parent_filter(&self) -> String {
+        let Test::UpsertParent { row, .. } = &self.test else {
+            return self.predicate.clone();
+        };
+        let r = self.reference();
+        let terms: Vec<String> = self
+            .keys
+            .iter()
+            .zip(row)
+            .map(|(k, value)| format!("{r}.{} = {value}", k.parent))
+            .collect();
+        terms.join(" AND ")
+    }
+
     /// The condition on a shadow child row: its parent is a row that the
-    /// predicate selects and whose key changes.
+    /// test statement changes, and the key of that row changes.
     fn children_of_changed_parents(&self, changed: Option<&str>) -> String {
         let r = self.reference();
         let cs = self.child(Side::Shadow);
-        let mut conditions = vec![format!("({})", self.predicate)];
+        let mut conditions = vec![format!("({})", self.parent_filter())];
         if let Some(changed) = changed {
             conditions.push(format!("({changed})"));
         }
@@ -1319,7 +1396,7 @@ impl Scenario {
             .enumerate()
             .map(|(i, value)| format!("{old}.o{i} = ({value})"))
             .collect();
-        let selected = format!("({}) AND ({changed})", self.predicate);
+        let selected = format!("({}) AND ({changed})", self.parent_filter());
         format!(
             "SELECT 'model:ambiguous', count(*) FROM {ps} AS {r} WHERE {selected} AND EXISTS \
              (SELECT 1 FROM (SELECT {} FROM {ps} AS {r} WHERE {selected}) AS {old} WHERE {})",
@@ -1446,6 +1523,13 @@ impl Scenario {
                 self.parent(side),
                 assignments(sets),
                 self.predicate
+            ),
+            Test::UpsertParent { row, sets } => format!(
+                "INSERT INTO {} AS {r} ({keys}) VALUES ({}) ON CONFLICT ({keys}) DO UPDATE SET {}",
+                self.parent(side),
+                row.join(", "),
+                assignments(sets),
+                keys = self.parent_key_list()
             ),
             Test::InsertChild(values) => format!(
                 "INSERT INTO {} ({}) SELECT {} FROM {} WHERE {}",
@@ -1703,6 +1787,7 @@ mod tests {
     #[test]
     fn makes_four_forms_that_parse_again() {
         let mut seen_update = false;
+        let mut seen_upsert = false;
         let mut seen_two_columns = false;
         for seed in 1..200 {
             for dialect in [Dialect::Postgres, Dialect::Sqlite] {
@@ -1719,8 +1804,9 @@ mod tests {
                 assert!(texts[0].contains("SELECT 'setup'"), "{}", texts[0]);
                 assert!(texts[1].contains("'model:orphans'"), "{}", texts[1]);
                 // An UPDATE of the child has its own filter, and an
-                // INSERT with VALUES has none. Else the WHERE clause has
-                // the predicate or the key of an extra row.
+                // INSERT with VALUES (into the child, or an UPSERT on the
+                // parent) has none. Else the WHERE clause has the
+                // predicate or the key of an extra row.
                 let own_filter = texts[2].contains("a SET r") || texts[2].contains("VALUES");
                 let key = texts[2]
                     .split("WHERE a0 . c")
@@ -1738,11 +1824,53 @@ mod tests {
                     texts[0]
                 );
                 seen_update |= texts[2].starts_with("UPDATE");
+                seen_upsert |= texts[2].contains("ON CONFLICT ( c");
                 seen_two_columns |= texts[0].contains("r1");
             }
         }
         assert!(seen_update);
+        assert!(seen_upsert);
         assert!(seen_two_columns);
+    }
+
+    #[test]
+    fn a_serial_parent_column_has_no_sequence_on_postgres() {
+        let mut seen = 0;
+        for seed in 1..20 {
+            for dialect in [Dialect::Postgres, Dialect::Sqlite] {
+                let mut m = mutator_with_tables(seed);
+                m.ctx.v_table_names.push("v3".into());
+                m.ctx
+                    .m_tables
+                    .insert("v3".into(), vec!["c10".into(), "c11".into(), "c12".into()]);
+                for (c, ty) in [("c10", "INT"), ("c11", "SERIAL"), ("c12", "bigserial")] {
+                    m.ctx.m_column2typename.insert(c.into(), ty.into());
+                }
+                let mut q = parse_query("SELECT c10 FROM v3 WHERE c10 > 1;").unwrap();
+                let stmt = ir_wrapper::get_first_stmt_from_root(&q.tree, q.root).unwrap();
+                let forms =
+                    Fkey::new(dialect).post_fix_transform_select_stmt(&mut m, &mut q.tree, stmt, 0);
+                let Some(setup) = forms.first().map(|f| f.to_string(f.root.unwrap())) else {
+                    continue;
+                };
+                // The printer writes type names in uppercase.
+                let parent = setup.split(';').next().unwrap().to_lowercase();
+                seen += 1;
+                if dialect == Dialect::Postgres {
+                    assert!(!parent.contains("serial"), "{parent}");
+                    assert!(
+                        parent.contains("c11 int,") && parent.contains("c12 bigint"),
+                        "{parent}"
+                    );
+                } else {
+                    assert!(
+                        parent.contains("c11 serial") && parent.contains("c12 bigserial"),
+                        "{parent}"
+                    );
+                }
+            }
+        }
+        assert!(seen > 10, "{seen}");
     }
 
     #[test]
@@ -1927,6 +2055,40 @@ mod tests {
             "{model}"
         );
         assert!(!model.contains("UPDATE fk0cs"), "{model}");
+    }
+
+    #[test]
+    fn prints_an_upsert_on_the_parent_and_its_model() {
+        let mut s = example();
+        s.alias = Some("a0".into());
+        s.predicate = "a0.c1 > 1".into();
+        s.test = Test::UpsertParent {
+            row: vec!["'2020-01-01'".into()],
+            sets: vec![Assignment {
+                column: "c2".into(),
+                value: "'2020-01-04'".into(),
+                constant: true,
+            }],
+        };
+        assert_eq!(
+            s.test_statement(Side::Real),
+            "INSERT INTO fk0p AS a0 (c2) VALUES ('2020-01-01') ON CONFLICT (c2) \
+             DO UPDATE SET c2 = '2020-01-04'"
+        );
+        // The model changes the children of the parent row with the key
+        // of the VALUES row, and then runs the same UPSERT on the shadow
+        // parent. The predicate of the oracle SELECT has no part in it.
+        let model = s.model();
+        assert!(
+            model.contains(
+                "UPDATE fk0cs SET r0 = '2020-01-04' WHERE EXISTS (SELECT 1 FROM fk0ps AS a0 \
+                 WHERE (a0.c2 = '2020-01-01') AND (a0.c2 IS DISTINCT FROM ('2020-01-04')) \
+                 AND a0.c2 = fk0cs.r0); INSERT INTO fk0ps AS a0 (c2) VALUES ('2020-01-01') \
+                 ON CONFLICT (c2) DO UPDATE SET c2 = '2020-01-04'; "
+            ),
+            "{model}"
+        );
+        assert!(!model.contains("a0.c1 > 1"), "{model}");
     }
 
     fn lines(text: &str) -> Vec<String> {

@@ -1,9 +1,10 @@
 # FKEY: an oracle for foreign keys
 
-Status: phase 1 is implemented in `crates/sqlright-oracle/src/fkey.rs`,
-with keys of two columns and test statements on the child (part of phase
-2). Twin runs, `ALTER TABLE ... ADD FOREIGN KEY`, `ON CONFLICT DO UPDATE`
-and several FKs are not implemented. "Changes in the implementation" lists
+Status: phase 1 is implemented in `crates/sqlright-oracle/src/fkey.rs`.
+Three parts of phase 2 are implemented too: keys of two columns, test
+statements on the child, and `ON CONFLICT DO UPDATE` on the parent. Twin
+runs, `ALTER TABLE ... ADD FOREIGN KEY` and several FKs are not
+implemented. "Changes in the implementation" lists
 where the code differs from the first design. The examples ran on turso
 commit c868177, the submodule commit.
 
@@ -233,6 +234,14 @@ A test statement on the child (`INSERT INTO c ...` or `UPDATE c SET r = ...`)
 runs on the shadow child too. The real statement must fail when the orphan
 count is more than zero.
 
+An UPSERT on the parent (`INSERT INTO p AS a (k) VALUES (x) ON CONFLICT
+(k) DO UPDATE SET ...`) changes the parent row whose key is `x`, or it
+inserts a new parent row. Thus its model is the model of an UPDATE with
+the filter `a.k = x` in place of `p`. The shadow parent has the same
+UNIQUE key, so the same UPSERT runs on it after the model statement.
+turso compiles DO UPDATE with its own copy of the UPDATE code (turso
+issue #11167), and FKEY tests the FK part of that copy.
+
 The table that follows gives the results of PostgreSQL 16.15, SQLite
 3.53.1, tursopg and the turso SQLite frontend. The two reference databases
 obey the model in each case:
@@ -266,7 +275,13 @@ The generator makes these choices with the random generator of the
 mutator:
 
 - The parent: all columns of `t`, with the declared types of `t`. All
-  columns are necessary because the predicate can name any of them.
+  columns are necessary because the predicate can name any of them. In
+  PostgreSQL mode, a `serial` column becomes the integer type of the same
+  size (`smallserial` becomes `smallint`, `serial` becomes `int`,
+  `bigserial` becomes `bigint`). A `serial` column gets its DEFAULT from a
+  sequence of its own table. The setup adds the extra rows to the shadow
+  parent only, so the two sequences differ. Then an UPSERT that adds a
+  row gets two different values.
 - The parent key: one column, or two columns, of a key type (see the
   next section). It is a PRIMARY KEY or a UNIQUE constraint.
 - The parent rows: `INSERT INTO fkNps SELECT ... FROM t WHERE k IS NOT NULL
@@ -315,6 +330,10 @@ mutator:
     It can also be NULL (UNIQUE key only), the fresh key, the key of an
     extra row, or a literal of the test case. Sometimes the SET clause
     also sets a column that is not a key, or only such a column.
+  - `INSERT INTO fkNp AS a (k) VALUES (x) ON CONFLICT (k) DO UPDATE SET
+    k = e`, with the SET clause of the UPDATE. The key `x` is the key of
+    an extra row, which conflicts with a parent row, or the fresh key or
+    a literal, which usually makes a new parent row.
   - `INSERT INTO fkNc (r0) SELECT ... FROM t AS a WHERE p`
   - `INSERT INTO fkNc (r0) VALUES ...` with keys of extra rows, the fresh
     key and NULL
@@ -565,6 +584,22 @@ In an earlier sample, 34 Fail verdicts on PostgreSQL came from a bug of
 the Python harness: it printed a `bytea` value in another format than the
 turso harness.
 
+The UPSERT test statement had a sample of its own: 200 seeds of each
+mode, 20 test cases for each seed, and only the test cases with an
+UPSERT. The four runs gave no Fail:
+
+| Mode | Test cases | Database | Pass | Error | Fail |
+|---|---|---|---|---|---|
+| PostgreSQL | 535 | tursopg | 427 | 108 | 0 |
+| PostgreSQL | 535 | PostgreSQL 16.15 | 419 | 116 | 0 |
+| SQLite | 741 | turso SQLite frontend | 687 | 54 | 0 |
+| SQLite | 741 | SQLite 3.53.1 | 687 | 54 | 0 |
+
+Before the change for `serial` columns, three test cases of this sample
+were Fail on tursopg and on PostgreSQL 16. Two other Fail verdicts on
+PostgreSQL 16 came from the Python harness: it printed a `bytea[]` value
+with a memory address.
+
 ## Implementation plan
 
 ### Phase 1: the oracle with one FK
@@ -594,7 +629,7 @@ Done, with the exception of twin runs (phase 2).
   UNIQUE constraint
 - Test statements on the child (done)
 - `ALTER TABLE ... ADD FOREIGN KEY` (PostgreSQL mode)
-- `INSERT ... ON CONFLICT DO UPDATE` that changes a parent key
+- `INSERT ... ON CONFLICT DO UPDATE` that changes a parent key (done)
 
 ### Phase 3: several FKs
 
@@ -627,8 +662,11 @@ The code differs from the first design (commit 3866a6b) in these points:
   `timestamptz` gets only NO ACTION and RESTRICT (finding 25).
 - Rules 9 and 10 of "Rules against false reports" are new.
 - The SQLite frontend opens its database without the custom types flag.
-- Keys of two columns and test statements on the child are in phase 1.
-  The first design put them in phase 2.
+- Keys of two columns, test statements on the child and the UPSERT on
+  the parent are implemented. The first design put them in phase 2.
+- In PostgreSQL mode, a `serial` column of the parent becomes an integer
+  column (see "The scenario generator"). The UPSERT validation found
+  this problem.
 
 ## Open decisions
 
