@@ -1011,6 +1011,165 @@ location. Hang files are grouped by the slow statement shape in their text.
   The `INTO` pair only gave an oracle error, never a report, so that change
   saves test cases and does not fix a false positive.
 
+## The FKEY campaign of 2026-12-09
+
+Three `afl-fuzz` instances with the FKEY oracle for 12 hours, from 20:40
+UTC on 2026-12-09 to 08:40 UTC on 2026-12-10, turso commit c868177. Two
+instances ran in PostgreSQL mode (tursopg), and one instance ran in
+SQLite mode (the SQLite frontend of turso, `SQLRIGHT_DIALECT=sqlite`).
+All instances ran with FK enforcement on (`SQLRIGHT_FOREIGN_KEYS=1`).
+PostgreSQL mode started from `work/seeds` (5,487 files). SQLite mode
+started from `work/seeds-sqlite` (3,605 files): the same two corpora,
+filtered to the statements that the SQLite frontend accepts.
+
+The campaign found one logic bug, finding 31: a numeric value compared
+with an `int PRIMARY KEY` column finds the wrong rows. It also found two
+crashes, findings 30 and 32. Finding 26, a crash that the 5-minute check
+found before the campaign, gave most crash files. The SQLite instance
+found no turso bug. Each other report came from a SQLRight false
+positive, and the oracle changes during the campaign fixed them.
+
+After each oracle change, the instances started again from the seeds in
+new output directories. Thus the numbers add up over all output
+directories.
+
+| Part | Time (UTC) | SQLRight build | Directories | Why the part ended |
+|---|---|---|---|---|
+| 1 | 20:40 to 21:36 | 95af6fa | `camp-fkey`, `camp-pg2-fkey`, `camp-sqlite-fkey` | The UPSERT test statement (883d743) and the random table names (5cbdc80) |
+| 2 | 21:37 to 22:13 | 5cbdc80 | `camp-b-fkey`, `camp-b-pg2-fkey` | `RESET ROLE` at the start of the setup (6e97d03) |
+| 2 | 21:37 to 23:07 | 5cbdc80 | `camp-b-sqlite-fkey` | The container restarted. |
+| 3 | 22:13 to 23:08 | 6e97d03 | `camp-c-fkey`, `camp-c-pg2-fkey` | The container restarted. |
+| 4 | 23:10 to 23:46 | a2601d9 (the oracle of 6e97d03) | `camp-d-fkey`, `camp-d-pg2-fkey`, `camp-d-sqlite-fkey` | The rule for equal setup counts (824bcbc) |
+| 5 | 23:47 to 04:12 | 824bcbc | `camp-e-fkey`, `camp-e-pg2-fkey` | Predicates on `oid` spread in the queues (746168e) |
+| 5 | 23:47 to 02:44 | 824bcbc | `camp-e-sqlite-fkey` | TRUE and FALSE keys in the SQLite model (8dac40d) |
+| 6 | 02:44 to 08:40 | 8dac40d | `camp-f-sqlite-fkey` | The end of the campaign |
+| 7 | 04:13 to 08:40 | 746168e | `camp-g-fkey`, `camp-g-pg2-fkey` | The end of the campaign |
+
+| Part | Directory | Mode | Run time | Runs | Checked | Pass | Fail | Error | Crash files |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `camp-fkey` | PostgreSQL | 0.9 h | 42,510 | 25,194 | 15,509 | 0 | 9,626 | 282 |
+| 1 | `camp-pg2-fkey` | PostgreSQL | 0.9 h | 40,867 | 24,708 | 18,542 | 10 | 6,083 | 3 |
+| 1 | `camp-sqlite-fkey` | SQLite | 0.9 h | 92,982 | 72,803 | 65,050 | 1 | 7,193 | 0 |
+| 2 | `camp-b-fkey` | PostgreSQL | 0.6 h | 36,329 | 22,969 | 11,701 | 0 | 11,215 | 1 |
+| 2 | `camp-b-pg2-fkey` | PostgreSQL | 0.6 h | 45,792 | 33,642 | 6,157 | 1 | 27,408 | 0 |
+| 2 | `camp-b-sqlite-fkey` | SQLite | 1.5 h | 145,099 | 123,199 | 106,047 | 0 | 14,982 | 0 |
+| 3 | `camp-c-fkey` | PostgreSQL | 0.9 h | 70,542 | 50,691 | 6,319 | 0 | 43,683 | 109 |
+| 3 | `camp-c-pg2-fkey` | PostgreSQL | 0.9 h | 46,586 | 28,922 | 16,602 | 7 | 12,259 | 198 |
+| 4 | `camp-d-fkey` | PostgreSQL | 0.6 h | 28,728 | 15,646 | 8,043 | 0 | 7,565 | 136 |
+| 4 | `camp-d-pg2-fkey` | PostgreSQL | 0.6 h | 19,887 | 8,594 | 6,372 | 0 | 2,191 | 439 |
+| 4 | `camp-d-sqlite-fkey` | SQLite | 0.6 h | 61,558 | 44,947 | 38,802 | 0 | 6,070 | 0 |
+| 5 | `camp-e-fkey` | PostgreSQL | 4.4 h | 144,037 | 108,949 | 95,158 | 1 | 11,598 | 944 |
+| 5 | `camp-e-pg2-fkey` | PostgreSQL | 4.4 h | 187,954 | 153,667 | 121,835 | 6 | 31,401 | 765 |
+| 5 | `camp-e-sqlite-fkey` | SQLite | 2.9 h | 257,648 | 228,578 | 217,003 | 1 | 9,186 | 0 |
+| 6 | `camp-f-sqlite-fkey` | SQLite | 5.9 h | 429,125 | 394,766 | 372,617 | 0 | 17,444 | 0 |
+| 7 | `camp-g-fkey` | PostgreSQL | 4.5 h | 164,553 | 121,745 | 81,318 | 3 | 38,325 | 1,167 |
+| 7 | `camp-g-pg2-fkey` | PostgreSQL | 4.5 h | 199,365 | 166,010 | 113,130 | 12 | 51,032 | 242 |
+| | Total | PostgreSQL | | 1,027,150 | 760,737 | 500,686 | 40 | 252,386 | 4,286 |
+| | Total | SQLite | | 986,412 | 864,293 | 799,519 | 2 | 54,875 | 0 |
+
+"Run time" is the AFL++ `run_time`, and "Runs" is its `execs_done`.
+"Checked" counts the test cases that the oracle examined. Pass, Fail and
+Error are the verdicts. The oracle skips the other checked test cases,
+because they call a function whose result changes between runs, such as
+`random()`.
+
+The share of Error verdicts in PostgreSQL mode was 57% in parts 1 to 4
+and 16% in part 5. Two oracle changes caused most of this decrease. Many
+seeds run `SET ROLE` with a role that cannot create tables (6e97d03).
+Many mutated seeds lose the base table that the setup copies from
+(824bcbc). In part 7, the share was 31%. The cause of this increase is
+not known.
+
+In 300 recent queue entries of part 5 (04:05 UTC), 341 pairs gave Error.
+Each of these pairs stopped in the model, because the predicate or the
+new value of the test statement is not valid for the pair:
+
+- 178: a value or an operator that PostgreSQL types differently, such as
+  `c = 'a'` on a `bool` column or `integer ~~ unknown`.
+- 120: a table or a column that the test case did not create. Usually a
+  subquery of the predicate reads a table of the seed, or the INSERT test
+  statement copies from a base table that does not exist.
+- 38: a unique violation, when the UPDATE gives two parent rows the same
+  key.
+- 5: other errors, such as a NOT NULL violation.
+
+### Reports
+
+| Mode | Reports | Cause |
+|---|---|---|
+| PostgreSQL | 37 | Finding 31: a decimal literal or a cast to `numeric`, compared with an `int PRIMARY KEY` parent key |
+| PostgreSQL | 1 | Finding 31 through `oid`: `oid IN ('1', 92.843183)` |
+| PostgreSQL | 2 | SQLRight false positives: a predicate on `oid` found different rows in the two parents (fixed by 746168e) |
+| SQLite | 1 | SQLRight false positive: a parent name that the mutator learned from the queue (fixed by 5cbdc80) |
+| SQLite | 1 | SQLRight false positive: a truth test on a `BOOLEAN` key 4 (fixed by 8dac40d) |
+
+Each finding 31 report was replayed on PostgreSQL 16.15 with the same
+forms. In 26 of the 37 reports, the pair that failed on
+tursopg gives Pass on PostgreSQL 16. In the other 11, the model
+UPDATE of the shadow parent fails on PostgreSQL 16 with a duplicate key.
+tursopg changes no row there, because of finding 31.
+
+PostgreSQL 16 refuses the three `oid` predicates (`column "oid" does
+not exist`). The predicate `oid IN ('1', 92.843183)` is finding 31
+again, because tursopg reads `oid` as the rowid. In the other two
+reports, `oid = '5'` and `oid = '10'` found different rows in the two
+parents. tursopg gives a rowid to each row that `ON CONFLICT DO NOTHING`
+skips. Thus in one of them, the shadow parent had the rowids 1, 3 and 5,
+and the copy gave the real parent the rowids 1, 2 and 3. The turso
+SQLite frontend and SQLite 3.53.1 give no rowid to a skipped row.
+746168e leaves out the predicates that name `oid`, `rowid` or `_rowid_`.
+
+### Crash and hang files
+
+Each crash file was replayed under `ulimit -v 4000000` in the mode of its
+instance and grouped by the panic location.
+
+| Cause | Finding | Crash files |
+|---|---|---|
+| UNIQUE with a system column and another column (`postgres/frontend/classes.rs:1393`) | 26 | 4,273 |
+| A cast to `char(n)` with a very large `n`: the process stops when it cannot allocate `n` bytes | 30 | 12 |
+| A domain CHECK with a qualified column name (`core/translate/expr/translator.rs:304`) | 32 | 1 |
+| Total | | 4,286 |
+
+7 of the 12 finding 30 files give no panic under 4 GB. They stop with
+the same allocation error under `ulimit -v 2500000`. All crash files come
+from PostgreSQL mode. No instance saved a hang file.
+
+### Queue scans
+
+At 03:05 UTC, every queue entry of part 5 in PostgreSQL mode ran again
+with FKEY (28,578 entries). 3 gave Fail, and each has the same content
+as a reported test case. 23,927 queue entries of SQLite mode ran again
+with the oracle of 8dac40d, and none gave Fail. In a sample of 800 queue
+entries of PostgreSQL mode, FKEY gave a verdict for 1,248 pairs: 578
+Pass with the same rows, 129 Pass with the predicted FK error, 541 Error
+and no Fail. The samples had all six kinds of test statement and all 25
+pairs of ON DELETE and ON UPDATE actions.
+
+### SQLRight changes during the campaign
+
+- 883d743: FKEY has an UPSERT test statement on the parent. turso
+  compiles `ON CONFLICT DO UPDATE` with its own copy of the UPDATE code
+  (turso issue 11167). A `serial` parent column becomes the integer
+  type of the same size, so that the two parents give an added row the
+  same key.
+- 5cbdc80: the FKEY table names have a random part. A test case of part
+  1 named the FKEY parent in a REFERENCES clause before the forms,
+  because the mutator learned the name from the queue.
+- 6e97d03: in PostgreSQL mode, the setup starts with `RESET ROLE`. 350
+  of the 5,487 seeds run `SET ROLE` with a role that cannot create
+  tables.
+- 824bcbc: FKEY ignores the errors before the `setup` row when the setup
+  counts are equal. The real pair gets its rows from the shadow pair,
+  thus equal counts show that the two pairs hold the same rows.
+- 8dac40d: in SQLite mode, the model writes a new key TRUE or FALSE as 1
+  or 0. SQLite reads `k IS DISTINCT FROM (TRUE)` as a truth test.
+- 746168e: FKEY leaves out the predicates that name `oid`, `rowid` or
+  `_rowid_`. In part 5, such predicates went from 0.4% of the first 2,000
+  queue entries to 5% to 8% of the recent ones. The SQLite instance of
+  part 6 did not change, because the SQLite frontend gives no rowid to a
+  skipped row.
+
 ## Campaign log
 
 tursopg at submodule commit ff97c22, 4 cores, one `afl-fuzz` instance per
