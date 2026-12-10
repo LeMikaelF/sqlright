@@ -261,6 +261,12 @@ struct Scenario {
     /// that runs `SET ROLE` with a role that cannot create tables in
     /// `public` gives no compared pair without it.
     reset_role: bool,
+    /// SQLite mode: SQLite reads `x IS NOT TRUE` as a truth test, not as
+    /// a comparison of two values. A `BOOLEAN` column of SQLite can hold
+    /// 4, and `4 IS NOT TRUE` is false, but an UPDATE to TRUE changes the
+    /// key 4 to 1. Thus the model writes a new key `TRUE` or `FALSE` as
+    /// `1` or `0`.
+    integer_truth_values: bool,
     test: Test,
 }
 
@@ -591,6 +597,7 @@ impl Generator<'_> {
             explicit_no_action: self.rng.chance(1, 2),
             index: self.rng.chance(1, 2),
             reset_role: self.dialect == Dialect::Postgres,
+            integer_truth_values: self.dialect == Dialect::Sqlite,
             test: Test::DeleteParent,
         };
         (scenario.rows, scenario.fresh) = self.extra_rows(&scenario.keys);
@@ -1330,7 +1337,8 @@ impl Scenario {
 
     /// `a.k IS DISTINCT FROM (e)` for each key column that the UPDATE
     /// sets, joined with OR: the parent rows whose key changes. `None`
-    /// when the UPDATE sets no key column.
+    /// when the UPDATE sets no key column. See `integer_truth_values` for
+    /// `e` in SQLite mode.
     fn changed(&self, sets: &[Assignment]) -> Option<String> {
         let r = self.reference();
         let terms: Vec<String> = self
@@ -1338,7 +1346,12 @@ impl Scenario {
             .iter()
             .filter_map(|k| {
                 let set = sets.iter().find(|a| a.column == k.parent)?;
-                Some(format!("{r}.{} IS DISTINCT FROM ({})", k.parent, set.value))
+                let value = if self.integer_truth_values {
+                    integer_truth_value(&set.value)
+                } else {
+                    &set.value
+                };
+                Some(format!("{r}.{} IS DISTINCT FROM ({value})", k.parent))
             })
             .collect();
         if terms.is_empty() {
@@ -1596,6 +1609,18 @@ fn values(rows: &[&Vec<String>]) -> String {
         .map(|row| format!("({})", row.join(", ")))
         .collect();
     parts.join(", ")
+}
+
+/// The value of the keyword `TRUE` or `FALSE` in SQLite: `1` or `0`.
+/// Other key values stay as they are.
+fn integer_truth_value(value: &str) -> &str {
+    if value.eq_ignore_ascii_case("TRUE") {
+        "1"
+    } else if value.eq_ignore_ascii_case("FALSE") {
+        "0"
+    } else {
+        value
+    }
 }
 
 // -- verdict ---------------------------------------------------------------------
@@ -1989,8 +2014,34 @@ mod tests {
             explicit_no_action: false,
             index: false,
             reset_role: false,
+            integer_truth_values: false,
             test: Test::DeleteParent,
         }
+    }
+
+    #[test]
+    fn a_true_key_is_one_in_the_sqlite_model() {
+        // In SQLite, `4 IS NOT TRUE` is false. With `TRUE` in the model,
+        // the CASCADE of the model kept the child of a key 4, and turso and
+        // SQLite then gave the same false Fail.
+        let mut s = example();
+        s.keys[0].type_name = "boolean".into();
+        s.keys[0].key_type = KeyType::Bool;
+        s.test = Test::UpdateParent(vec![Assignment {
+            column: "c2".into(),
+            value: "TRUE".into(),
+            constant: true,
+        }]);
+        s.integer_truth_values = true;
+        let [_, model, test, _] = s.forms();
+        assert!(model.contains("v0.c2 IS DISTINCT FROM (1)"), "{model}");
+        assert!(!model.contains("IS DISTINCT FROM (TRUE)"), "{model}");
+        assert!(test.contains("SET c2 = TRUE"), "{test}");
+        s.integer_truth_values = false;
+        let [_, model, _, _] = s.forms();
+        assert!(model.contains("v0.c2 IS DISTINCT FROM (TRUE)"), "{model}");
+        assert_eq!(integer_truth_value("false"), "0");
+        assert_eq!(integer_truth_value("v0.c3"), "v0.c3");
     }
 
     #[test]

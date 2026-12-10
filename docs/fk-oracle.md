@@ -209,6 +209,8 @@ UPDATE, only the parents whose key changes count, so the condition also
 has `v0.k IS DISTINCT FROM (e)`. A key of two columns compares each
 column. The model uses `EXISTS` and not `IN`, because `IN` cannot compare
 two columns in both frontends, and because `IN` with a NULL is not false.
+In SQLite mode, `e` is `1` or `0` in place of `TRUE` or `FALSE` (see
+"Rules that differ").
 
 The model uses the ON DELETE action for a DELETE and the ON UPDATE action
 for an UPDATE:
@@ -491,6 +493,14 @@ files.
   5,487 PostgreSQL seeds run `SET ROLE` with a role that cannot create
   tables in `public`. Without `RESET ROLE`, FKEY cannot make its tables
   after such a statement, and each pair gives Error.
+- SQLite reads `x IS NOT TRUE` and `x IS NOT FALSE` as truth tests, not
+  as comparisons of two values. A `BOOLEAN` column of SQLite can hold
+  any value, for example 4. `4 IS NOT TRUE` is false, but an UPDATE to
+  `TRUE` changes the key 4 to 1, and the ON UPDATE action starts. Thus,
+  in SQLite mode, the model writes a new key `TRUE` or `FALSE` as `1` or
+  `0` in `v0.k IS DISTINCT FROM (e)`. These are the values of the two
+  keywords in SQLite. In PostgreSQL, a `boolean` key holds only true,
+  false or NULL.
 
 ### SQLite through the turso differential fuzzer
 
@@ -735,6 +745,10 @@ The code differs from the first design (commit 3866a6b) in these points:
   half of the test cases of one PostgreSQL instance gave Error. In most
   of them, the copy from a base table that the test case did not create
   failed.
+- In SQLite mode, the model writes a new key `TRUE` or `FALSE` as `1` or
+  `0` (see "Rules that differ"). In part 5 of the campaign of
+  2026-12-09, a `BOOLEAN` key 4 and an UPDATE to `TRUE` with ON UPDATE
+  CASCADE gave a false Fail on turso and on SQLite 3.53.1.
 
 ## Open decisions
 
