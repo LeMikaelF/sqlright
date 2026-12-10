@@ -883,7 +883,8 @@ changes the wrong rows: `DELETE FROM t WHERE c < 2.5` deletes row 3, and
 
 An IN list with one decimal literal gives the type `numeric` to all its
 values. Thus `c IN ('2', 0.5)` finds no row, and `c IN ('2', 7)` finds
-row 2. A `UNIQUE` index on an `int` column and a primary key of two
+row 2. tursopg reads `oid` as the rowid of every table, and `oid IN
+('1', 92.843183)` finds no row either. A `UNIQUE` index on an `int` column and a primary key of two
 columns give the correct rows. The SQLite frontend with `INTEGER PRIMARY
 KEY` and `c = 2.0` gives the correct rows too.
 
@@ -893,7 +894,9 @@ v26 SET c27 = 4 WHERE c27 IN (50, '2', 0.129910)`, with `ON UPDATE
 CASCADE`. It changed no row of the parent. The model reads the same
 predicate in an `EXISTS` subquery, so it changed the children of parent
 2. In part 3 of the campaign, `DELETE ... WHERE (c6 > 1 AND c6 <
-4.585444) OR c6 = 3` also deleted parent 10. turso c868177.
+4.585444) OR c6 = 3` also deleted parent 10. In part 5, the predicate
+`oid IN ('1', 92.843183)` gave a report in the same way. PostgreSQL has
+no `oid` column, so FKEY no longer uses this predicate. turso c868177.
 
 Issue: not filed yet. Related: #10441 and #9593 (numeric comparisons).
 

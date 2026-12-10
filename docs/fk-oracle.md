@@ -398,7 +398,11 @@ campaign uses a lower count, for example 3.
 9. System columns. In PostgreSQL, the FK check locks the parent row, and
    the lock writes `xmax`. Thus `xmax` of a real parent row and of its
    shadow row are different. FKEY does not use a predicate that names
-   `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`.
+   `xmin`, `xmax`, `cmin`, `cmax`, `ctid` or `tableoid`. It also does not
+   use `oid`, `rowid` or `_rowid_`. tursopg reads these names as the
+   rowid, but PostgreSQL has no such column, so PostgreSQL cannot
+   validate the model. Also, the copy into the real parent has no ORDER
+   BY, thus the rowids of the two parents are not certain to be the same.
 10. A failed setup statement. An INSERT into the shadow parent can fail on
     an error that is not an FK error. An example is a domain whose
     default fails its own CHECK. The shadow child then gets rows without
@@ -759,6 +763,10 @@ The code differs from the first design (commit 3866a6b) in these points:
   `0` (see "Rules that differ"). In part 5 of the campaign of
   2026-12-09, a `BOOLEAN` key 4 and an UPDATE to `TRUE` with ON UPDATE
   CASCADE gave a false Fail on turso and on SQLite 3.53.1.
+- A predicate that names `oid`, `rowid` or `_rowid_` is not used (rule
+  9). In part 5 of the campaign of 2026-12-09, the test statement
+  `DELETE ... WHERE oid IN ('1', 92.843183)` gave a Fail on tursopg
+  through finding 31, and PostgreSQL 16 refused `oid`.
 
 ## Open decisions
 

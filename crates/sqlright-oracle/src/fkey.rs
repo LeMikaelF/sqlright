@@ -196,13 +196,19 @@ impl Fkey {
     }
 }
 
-/// True when the predicate names a system column of PostgreSQL. The values
-/// of these columns differ between the real pair and the shadow pair: the
-/// FK check of a child row locks its parent row, and the lock sets `xmax`.
-/// tursopg has no system columns, but a predicate with one must not run on
-/// PostgreSQL either, because PostgreSQL validates the model.
+/// True when the predicate names a system column of PostgreSQL or a name
+/// of the rowid. The values of the system columns differ between the real
+/// pair and the shadow pair: the FK check of a child row locks its parent
+/// row, and the lock sets `xmax`. tursopg has no system columns, but a
+/// predicate with one must not run on PostgreSQL either, because
+/// PostgreSQL validates the model. For the same reason, FKEY does not use
+/// `oid`, `rowid` and `_rowid_`: tursopg reads them as the rowid, and
+/// PostgreSQL has no such column. Also, the copy into the real parent has
+/// no ORDER BY, thus the two parents can give a row different rowids.
 fn names_system_column(predicate: &str) -> bool {
-    const SYSTEM_COLUMNS: &[&str] = &["xmin", "xmax", "cmin", "cmax", "ctid", "tableoid"];
+    const SYSTEM_COLUMNS: &[&str] = &[
+        "xmin", "xmax", "cmin", "cmax", "ctid", "tableoid", "oid", "rowid", "_rowid_",
+    ];
     predicate
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|word| SYSTEM_COLUMNS.contains(&word.to_ascii_lowercase().as_str()))
@@ -2113,6 +2119,10 @@ mod tests {
         assert!(names_system_column("xmax = 0"));
         assert!(names_system_column("( v0 . XMIN IN ( 0, 5 ) ) AND c1 > 1"));
         assert!(!names_system_column("v0 . c1 > 1 AND xmax2 = 0"));
+        // tursopg reads `oid` as the rowid, and PostgreSQL refuses it.
+        assert!(names_system_column("oid IN ( '1', 92.843183 )"));
+        assert!(names_system_column("v0 . _ROWID_ = 1 OR v0 . rowid > 2"));
+        assert!(!names_system_column("c1 > 1 AND oid2 = 0"));
         assert!(forms(
             "SELECT c3 FROM v0 WHERE ctid = '(0,1)';",
             1,
