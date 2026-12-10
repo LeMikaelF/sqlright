@@ -665,6 +665,16 @@ predicate that does not fit its column type, for example `LIKE` on an
 `integer` column. 45 come from an INSERT test statement that copies rows
 from the base table that does not exist.
 
+The change for `TRUE` and `FALSE` keys in SQLite mode had a SQLite-mode
+sample: 200 other seeds and 20 test cases for each seed. In 28 of the
+2,063 test cases, the model has a key change to `TRUE` or `FALSE`. The
+two runs gave no Fail:
+
+| Mode | Test cases | Database | Pass | Error | Fail |
+|---|---|---|---|---|---|
+| SQLite | 2,063 | turso SQLite frontend | 2,011 | 52 | 0 |
+| SQLite | 2,063 | SQLite 3.53.1 | 2,013 | 50 | 0 |
+
 ## Implementation plan
 
 ### Phase 1: the oracle with one FK
