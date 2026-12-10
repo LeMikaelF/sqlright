@@ -718,7 +718,7 @@ does no FK action while FK enforcement is off).
 
 Found by: a hand-made FKEY test case (`docs/fk-oracle.md`), turso c868177.
 
-Issue: not filed yet.
+Issue: not filed. We decided not to report this finding.
 
 ## 26. Crash: UNIQUE with a system column and another column
 
@@ -742,7 +742,7 @@ there.
 Found by: the NoREC instance of the 5-minute check after the update to
 c868177, as an AFL++ crash.
 
-Issue: not filed yet.
+Issue: https://github.com/tursodatabase/turso/issues/13550
 
 ## 27. ON DELETE SET DEFAULT gives the SQLite error text
 
@@ -759,9 +759,10 @@ ERROR:  FOREIGN KEY constraint failed
 ```
 
 The error is correct, because the default 99 is not a parent key. But the
-text is the SQLite text. When the DELETE removes one parent row, tursopg
-gives the PostgreSQL text. PostgreSQL 16 gives this text for the
-reproducer:
+text is the SQLite text. When the action changes one child row, tursopg
+gives the PostgreSQL text. The number of child rows decides the text, not
+the number of parent rows. ON UPDATE SET DEFAULT gives the same two texts.
+PostgreSQL 16 gives this text for the reproducer:
 
 ```text
 ERROR:  insert or update on table "c" violates foreign key constraint "c_r_fkey"
@@ -773,7 +774,7 @@ The reproducer needs FK enforcement on, as finding 25 does.
 Found by: a model case of the FKEY design (`docs/fk-oracle.md`), turso
 c868177.
 
-Issue: not filed yet.
+Issue: https://github.com/tursodatabase/turso/issues/13551
 
 ## 28. A DEFAULT that calls nextval on a missing sequence breaks reads of the column
 
@@ -792,17 +793,19 @@ x
 PostgreSQL 16 refuses the CREATE TABLE: `relation "no_such_seq" does not
 exist`. tursopg accepts it, and the INSERT with a value for `a` succeeds.
 Then each statement that reads `a` fails: `SELECT a`, `SELECT *` and
-`SELECT t1.*`. `SELECT b` succeeds. A read of a column does not use its
-default, so the SELECT must not fail. A DROP SEQUENCE cannot make this
-state: tursopg refuses to drop a sequence that a DEFAULT uses (turso
-issue #11569 is about this).
+`SELECT t1.*`. `UPDATE t1 SET b = 'z'` fails too. `SELECT b` succeeds. A
+read of a column does not use its default, so the SELECT must not fail.
+A DROP SEQUENCE cannot make this state: tursopg refuses to drop a
+sequence that a DEFAULT uses, as PostgreSQL does. Thus the SQL of turso
+issue #11569 gives the PostgreSQL error at c868177. `ALTER TABLE ... ADD
+COLUMN` refuses a DEFAULT on a missing sequence too.
 
 Found by: the FKEY validation sample (`docs/fk-oracle.md`). The seed
 `turso_schema_036` has a DEFAULT on `dc_outside.a_id_seq`, which it does
 not create. FKEY copies the rows of the table, so 80 oracle SELECTs were
 not compared. turso c868177.
 
-Issue: not filed yet.
+Issue: https://github.com/tursodatabase/turso/issues/13552
 
 ## 29. A domain CHECK on an unknown column makes CREATE TABLE report a corrupt database
 
@@ -828,8 +831,8 @@ result of the same cause.
 
 Found by: the triage of the FKEY validation sample. turso c868177.
 
-Issue: not filed yet. It is a variant of #11441, so it goes as a comment
-there.
+Issue: a comment on #11441,
+https://github.com/tursodatabase/turso/issues/11441#issuecomment-7582691189
 
 ## 30. Crash: a cast to char(n) with a very large n allocates n bytes
 
@@ -856,7 +859,7 @@ Found by: the FKEY campaign of 2026-12-09, as an AFL++ crash (`sig:06`).
 The test case had `CREATE TABLE v34 (..., c37 CHAR (2147483644), ...)`,
 and FKEY copied the rows of that table. turso c868177.
 
-Issue: not filed yet.
+Issue: https://github.com/tursodatabase/turso/issues/13553
 
 ## 31. A numeric value compared with an `int PRIMARY KEY` column finds the wrong rows
 
@@ -905,7 +908,8 @@ predicate in an `EXISTS` subquery, so it changed the children of parent
 `oid IN ('1', 92.843183)` gave a report in the same way. PostgreSQL has
 no `oid` column, so FKEY no longer uses this predicate. turso c868177.
 
-Issue: not filed yet. Related: #10441 and #9593 (numeric comparisons).
+Issue: https://github.com/tursodatabase/turso/issues/13554. Related:
+#10441 and #9593 (numeric comparisons).
 
 ## 32. Crash: a domain CHECK with a qualified column name panics in a cast
 
@@ -934,8 +938,8 @@ The test case had three statements: a CREATE DOMAIN with `x . x` in the
 CHECK, `CREATE TABLE v0 (c1 posint [ 2 ])` and `INSERT INTO v0 VALUES
 (5)`. turso c868177.
 
-Issue: not filed yet. It has the same cause as #11441, but it is a
-crash. Thus it can go as a comment there or as an issue of its own.
+Issue: a comment on #11441, because the cause is the same,
+https://github.com/tursodatabase/turso/issues/11441#issuecomment-7582691572
 
 ## The 12-hour campaign of 2026-11-05: findings and issues
 

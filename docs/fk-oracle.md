@@ -776,4 +776,6 @@ The code differs from the first design (commit 3866a6b) in these points:
    and finding 25 makes many statements fail.
 2. The SQLite frontend through SQLRight (this design), through the turso
    differential fuzzer, or both.
-3. Issues for findings 25 to 32.
+
+The issues for findings 26 to 32 are filed. `docs/turso-bugs.md` gives the
+link of each issue. Finding 25 is not reported, by decision.
