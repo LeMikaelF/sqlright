@@ -881,12 +881,19 @@ correct result. Thus an UPDATE or a DELETE with such a comparison
 changes the wrong rows: `DELETE FROM t WHERE c < 2.5` deletes row 3, and
 `DELETE FROM t WHERE c = 2.0` deletes no row.
 
+A cast to `numeric` has the same effect. `WHERE c = '1'::NUMERIC(2,0)`
+finds no row, and `WHERE (c = '1'::NUMERIC(2,0)) OR c = 3` finds only
+row 3. PostgreSQL 16 finds row 1 for the first predicate, and rows 1 and
+3 for the second. In part 7 of the campaign, three reports had such a
+cast.
+
 An IN list with one decimal literal gives the type `numeric` to all its
 values. Thus `c IN ('2', 0.5)` finds no row, and `c IN ('2', 7)` finds
 row 2. tursopg reads `oid` as the rowid of every table, and `oid IN
-('1', 92.843183)` finds no row either. A `UNIQUE` index on an `int` column and a primary key of two
-columns give the correct rows. The SQLite frontend with `INTEGER PRIMARY
-KEY` and `c = 2.0` gives the correct rows too.
+('1', 92.843183)` finds no row either. A `UNIQUE` index on an `int`
+column and a primary key of two columns give the correct rows. The
+SQLite frontend with `INTEGER PRIMARY KEY` and `c = 2.0` gives the
+correct rows too.
 
 Found by: the FKEY oracle, in the PostgreSQL instance of the campaign of
 2026-12-09, after 40 minutes. The test statement was `UPDATE fk32p AS
